@@ -299,7 +299,7 @@ private fun CustomerArchiveApp(db: DbHelper) {
     pendingDelete?.let { item ->
         AlertDialog(
             onDismissRequest = { pendingDelete = null },
-            title = { Text("删除客户") },
+            title = { Text("删除资料") },
             text = { Text("确定删除“${item.name}”及其关联的图片资料吗？此操作无法撤销。") },
             confirmButton = {
                 TextButton(onClick = {
@@ -407,7 +407,7 @@ private fun CustomerListScreen(
                     .statusBarsPadding()
             ) {
                 Text(
-                    text = "客户档案",
+                    text = "资料夹",
                     style = MaterialTheme.typography.headlineMedium,
                     color = Ink,
                     modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 10.dp)
@@ -419,7 +419,7 @@ private fun CustomerListScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 20.dp),
-                    placeholder = { Text("搜索客户") },
+                    placeholder = { Text("搜索资料") },
                     leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                     singleLine = true,
                     shape = RoundedCornerShape(20.dp)
@@ -436,7 +436,7 @@ private fun CustomerListScreen(
                             Icon(Icons.Default.Person, contentDescription = null, modifier = Modifier.size(64.dp), tint = Color(0xFFB4AAA0))
                             Spacer(Modifier.height(12.dp))
                             Text(
-                                text = if (query.isBlank()) "还没有客户，点右下角添加" else "没有匹配的客户",
+                                text = if (query.isBlank()) "还没有资料，点右下角添加" else "没有匹配的资料",
                                 color = Muted,
                                 style = MaterialTheme.typography.bodyLarge
                             )
@@ -712,8 +712,8 @@ private fun ReadOnlyDetailScreen(
 
                 item {
                     AnimatedDetailItem(delayMillis = 100) {
-                        val tags = if (customer.tags.isEmpty()) listOf("资料1" to "", "资料2" to "", "资料3" to "") else customer.tags
-                        SectionCard("资料标签") {
+                        val tags = if (customer.tags.isEmpty()) listOf("资料" to "", "资料" to "", "资料" to "") else customer.tags
+                        SectionCard("资料") {
                             tags.forEach { (label, value) -> TagReadOnlyRow(label, value) }
                         }
                     }
@@ -721,9 +721,9 @@ private fun ReadOnlyDetailScreen(
 
                 item {
                     AnimatedDetailItem(delayMillis = 200) {
-                        SectionCard("亲属关系") {
+                        SectionCard("关系人") {
                             if (relations.isEmpty()) {
-                                Text("暂无亲属关系", color = Muted)
+                                Text("暂无关系人", color = Muted)
                             } else {
                                 FlowRow(
                                     horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -743,7 +743,7 @@ private fun ReadOnlyDetailScreen(
 
                 item {
                     AnimatedDetailItem(delayMillis = 300) {
-                        SectionCard("人物详情") {
+                        SectionCard("事迹") {
                             Text(text = customer.note.ifBlank { "暂无内容" }, style = MaterialTheme.typography.bodyLarge, color = Ink)
                         }
                     }
@@ -751,7 +751,7 @@ private fun ReadOnlyDetailScreen(
 
                 item {
                     AnimatedDetailItem(delayMillis = 400) {
-                        SectionCard("图片资料") {
+                        SectionCard("图片") {
                             if (photos.isEmpty()) {
                                 Text("暂无图片", color = Muted)
                             } else {
@@ -803,7 +803,7 @@ private fun EditCustomerScreen(
         mutableStateListOf<TagEdit>().apply {
             val existing = customer?.tags.orEmpty()
             if (existing.isNotEmpty()) existing.forEach { add(TagEdit(it.first, it.second)) }
-            else { add(TagEdit("资料1", "")); add(TagEdit("资料2", "")); add(TagEdit("资料3", "")) }
+            else { add(TagEdit("资料", "")); add(TagEdit("资料", "")); add(TagEdit("资料", "")) }
         }
     }
 
@@ -829,11 +829,11 @@ private fun EditCustomerScreen(
 
         AlertDialog(
             onDismissRequest = { showAddRelationDialog = false },
-            title = { Text("添加亲属关系") },
+            title = { Text("添加关系人") },
             text = {
                 Column {
                     if (availableCustomers.isEmpty()) {
-                        Text("没有其他客户可供关联", color = Muted)
+                        Text("没有其他人可供关联", color = Muted)
                     } else {
                         Box {
                             OutlinedButton(
@@ -841,7 +841,7 @@ private fun EditCustomerScreen(
                                 modifier = Modifier.fillMaxWidth(),
                                 shape = RoundedCornerShape(12.dp)
                             ) {
-                                Text(selectedCustomer?.name ?: "选择关联客户")
+                                Text(selectedCustomer?.name ?: "选择关联资料")
                             }
                             DropdownMenu(
                                 expanded = expanded,
@@ -862,7 +862,7 @@ private fun EditCustomerScreen(
                         OutlinedTextField(
                             value = relationLabel,
                             onValueChange = { relationLabel = it },
-                            label = { Text("关系（如：朋友、父子）") },
+                            label = { Text("关系（如：朋友）") },
                             singleLine = true,
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier.fillMaxWidth()
@@ -954,7 +954,7 @@ private fun EditCustomerScreen(
                             shape = RoundedCornerShape(26.dp)
                         )
                         TextButton(onClick = { mainPicker.launch(arrayOf("image/*")) }) {
-                            Text(if (mainPhoto.isBlank()) "选择主图" else "更换主图")
+                            Text(if (mainPhoto.isBlank()) "选择图片" else "更换图片")
                         }
                     }
                 }
@@ -974,7 +974,7 @@ private fun EditCustomerScreen(
 
                 item {
                     AnimatedDetailItem(delayMillis = 150) {
-                        SectionTitle("资料标签")
+                        SectionTitle("资料")
                     }
                 }
 
@@ -1008,7 +1008,7 @@ private fun EditCustomerScreen(
                 item {
                     AnimatedDetailItem(delayMillis = 350) {
                         OutlinedButton(
-                            onClick = { tags.add(TagEdit("新资料", "")) },
+                            onClick = { tags.add(TagEdit("资料", "")) },
                             modifier = Modifier.fillMaxWidth().height(48.dp),
                             shape = RoundedCornerShape(16.dp)
                         ) { Text("＋ 添加更多资料") }
@@ -1017,7 +1017,7 @@ private fun EditCustomerScreen(
 
                 item {
                     AnimatedDetailItem(delayMillis = 400) {
-                        SectionTitle("亲属关系")
+                        SectionTitle("关系")
                     }
                 }
 
@@ -1053,13 +1053,13 @@ private fun EditCustomerScreen(
                             onClick = { showAddRelationDialog = true },
                             modifier = Modifier.fillMaxWidth().height(48.dp),
                             shape = RoundedCornerShape(16.dp)
-                        ) { Text("＋ 添加亲属关系") }
+                        ) { Text("＋ 添加关系人") }
                     }
                 }
 
                 item {
                     AnimatedDetailItem(delayMillis = 550) {
-                        SectionTitle("人物详情")
+                        SectionTitle("事迹")
                     }
                 }
 
@@ -1069,7 +1069,7 @@ private fun EditCustomerScreen(
                             value = note,
                             onValueChange = { note = it },
                             modifier = Modifier.fillMaxWidth(),
-                            placeholder = { Text("填写人物详情") },
+                            placeholder = { Text("填写事迹") },
                             minLines = 5,
                             shape = RoundedCornerShape(16.dp)
                         )
@@ -1078,7 +1078,7 @@ private fun EditCustomerScreen(
 
                 item {
                     AnimatedDetailItem(delayMillis = 650) {
-                        SectionTitle("图片资料")
+                        SectionTitle("图片")
                     }
                 }
 
