@@ -222,7 +222,7 @@ class MainActivity : ComponentActivity() {
         val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
         row.addView(text(label, 18f), LinearLayout.LayoutParams(dp(88), dp(60)))
         val edit = EditText(this).apply {
-            setText(value); textSize = 18f; singleLine = true; hint = "请输入"
+            setText(value); textSize = 18f; setSingleLine(true); hint = "请输入"
             setPadding(dp(10), 0, dp(10), 0); rounded(this, 4, 2)
         }
         nameInput = edit
