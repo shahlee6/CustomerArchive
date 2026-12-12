@@ -15,6 +15,8 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.*
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
@@ -42,6 +44,8 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -56,6 +60,7 @@ import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import kotlinx.coroutines.delay
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -69,20 +74,32 @@ data class Customer(
 
 data class CustomerPhoto(var uri: String, var caption: String = "")
 
+data class CustomerRelation(
+    val relatedId: Long,
+    val relatedName: String,
+    val relation: String
+)
+
 private data class TagEdit(val label: String, val value: String)
 
-class DbHelper(context: Context) : SQLiteOpenHelper(context, "customers.db", null, 2) {
+class DbHelper(context: Context) : SQLiteOpenHelper(context, "customers.db", null, 3) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE customers (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, photo TEXT, tags TEXT, note TEXT)")
         createPhotoTable(db)
+        createRelationTable(db)
     }
 
     private fun createPhotoTable(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE IF NOT EXISTS customer_photos (id INTEGER PRIMARY KEY AUTOINCREMENT, customer_id INTEGER NOT NULL, uri TEXT NOT NULL, caption TEXT)")
     }
 
+    private fun createRelationTable(db: SQLiteDatabase) {
+        db.execSQL("CREATE TABLE IF NOT EXISTS customer_relations (id INTEGER PRIMARY KEY AUTOINCREMENT, customer_id INTEGER NOT NULL, related_id INTEGER NOT NULL, relation TEXT NOT NULL)")
+    }
+
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         if (oldVersion < 2) createPhotoTable(db)
+        if (oldVersion < 3) createRelationTable(db)
     }
 
     fun all(): MutableList<Customer> {
@@ -110,6 +127,22 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, "customers.db", nul
             arrayOf(customerId.toString())
         ).use { c ->
             while (c.moveToNext()) result.add(CustomerPhoto(c.getString(0) ?: "", c.getString(1) ?: ""))
+        }
+        return result
+    }
+
+    fun relations(customerId: Long): MutableList<CustomerRelation> {
+        val result = mutableListOf<CustomerRelation>()
+        val sql = """
+            SELECT r.related_id, c.name, r.relation
+            FROM customer_relations r
+            JOIN customers c ON r.related_id = c.id
+            WHERE r.customer_id = ?
+        """.trimIndent()
+        readableDatabase.rawQuery(sql, arrayOf(customerId.toString())).use { c ->
+            while (c.moveToNext()) {
+                result.add(CustomerRelation(c.getLong(0), c.getString(1) ?: "", c.getString(2) ?: ""))
+            }
         }
         return result
     }
@@ -151,8 +184,29 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, "customers.db", nul
         }
     }
 
+    fun saveRelations(customerId: Long, relations: List<CustomerRelation>) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.delete("customer_relations", "customer_id=?", arrayOf(customerId.toString()))
+            relations.forEach { rel ->
+                val values = ContentValues().apply {
+                    put("customer_id", customerId)
+                    put("related_id", rel.relatedId)
+                    put("relation", rel.relation)
+                }
+                db.insert("customer_relations", null, values)
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
     fun delete(id: Long) {
         writableDatabase.delete("customer_photos", "customer_id=?", arrayOf(id.toString()))
+        // 删除相关的关系记录
+        writableDatabase.delete("customer_relations", "customer_id=? OR related_id=?", arrayOf(id.toString(), id.toString()))
         writableDatabase.delete("customers", "id=?", arrayOf(id.toString()))
     }
 }
@@ -228,14 +282,18 @@ private fun CustomerArchiveApp(db: DbHelper) {
     val context = LocalContext.current
     var customers by remember { mutableStateOf(db.all()) }
     var query by remember { mutableStateOf("") }
-    var screen by remember { mutableStateOf<Screen>(Screen.List) }
+    
+    // 使用列表来管理页面栈，支持深度跳转和逐级返回
+    val screenStack = remember { mutableStateListOf<Screen>(Screen.List) }
+    val currentScreen = screenStack.lastOrNull() ?: Screen.List
+
     var pendingDelete by remember { mutableStateOf<Customer?>(null) }
 
     fun refresh() { customers = db.all() }
     fun toast(message: String) { Toast.makeText(context, message, Toast.LENGTH_SHORT).show() }
 
-    BackHandler(enabled = screen != Screen.List) {
-        screen = Screen.List
+    BackHandler(enabled = screenStack.size > 1) {
+        screenStack.removeAt(screenStack.lastIndex)
     }
 
     pendingDelete?.let { item ->
@@ -259,14 +317,22 @@ private fun CustomerArchiveApp(db: DbHelper) {
         modifier = Modifier.fillMaxSize(),
         color = MaterialTheme.colorScheme.background
     ) {
-        // 开启共享元素过渡
         SharedTransitionLayout {
             AnimatedContent(
-                targetState = screen,
+                targetState = currentScreen,
                 modifier = Modifier.fillMaxSize(),
-                // 页面切换改为纯淡入淡出，位置和缩放交由 SharedElement 处理
                 transitionSpec = {
-                    fadeIn(tween(350)) togetherWith fadeOut(tween(350))
+                    val targetDetail = targetState as? Screen.Detail
+                    // 如果是新增页面，使用右下角缩放展开
+                    if (targetDetail != null && targetDetail.customerId == null) {
+                        (fadeIn(tween(300)) + scaleIn(
+                            initialScale = 0.2f,
+                            animationSpec = tween(400, easing = FastOutSlowInEasing),
+                            transformOrigin = TransformOrigin(1f, 1f)
+                        )) togetherWith fadeOut(tween(250))
+                    } else {
+                        fadeIn(tween(350)) togetherWith fadeOut(tween(350))
+                    }
                 },
                 label = "screen"
             ) { current ->
@@ -279,8 +345,8 @@ private fun CustomerArchiveApp(db: DbHelper) {
                             customers = filtered,
                             query = query,
                             onQueryChange = { query = it },
-                            onAdd = { screen = Screen.Detail(null, true) },
-                            onOpen = { screen = Screen.Detail(it.id, false) },
+                            onAdd = { screenStack.add(Screen.Detail(null, true)) },
+                            onOpen = { screenStack.add(Screen.Detail(it.id, false)) },
                             onLongDelete = { pendingDelete = it }
                         )
                     }
@@ -292,18 +358,23 @@ private fun CustomerArchiveApp(db: DbHelper) {
                             animatedVisibilityScope = this@AnimatedContent,
                             db = db,
                             customer = customer,
+                            allCustomers = customers,
                             editing = current.editing,
-                            onBack = { screen = Screen.List },
-                            onEdit = { customer?.let { screen = Screen.Detail(it.id, true) } },
+                            onBack = {
+                                if (screenStack.size > 1) screenStack.removeAt(screenStack.lastIndex)
+                                else { screenStack.clear(); screenStack.add(Screen.List) }
+                            },
+                            onEdit = { customer?.let { screenStack.add(Screen.Detail(it.id, true)) } },
                             onCancel = {
-                                if (customer != null) screen = Screen.Detail(customer.id, false)
-                                else screen = Screen.List
+                                if (screenStack.size > 1) screenStack.removeAt(screenStack.lastIndex)
                             },
                             onSaved = {
                                 refresh()
-                                screen = Screen.List
+                                screenStack.clear()
+                                screenStack.add(Screen.List)
                                 toast("已保存")
-                            }
+                            },
+                            onOpenRelation = { id -> screenStack.add(Screen.Detail(id, false)) }
                         )
                     }
                 }
@@ -439,7 +510,6 @@ private fun CustomerCard(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(142.dp)
-                        // 共享图片元素
                         .sharedElement(
                             state = rememberSharedContentState(key = "photo_${item.id}"),
                             animatedVisibilityScope = animatedVisibilityScope
@@ -457,7 +527,6 @@ private fun CustomerCard(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 4.dp, vertical = 6.dp)
-                        // 共享文字元素
                         .sharedElement(
                             state = rememberSharedContentState(key = "name_${item.id}"),
                             animatedVisibilityScope = animatedVisibilityScope
@@ -486,7 +555,7 @@ private fun PhotoBox(
             AsyncImage(
                 model = ImageRequest.Builder(context)
                     .data(Uri.parse(uri))
-                    .memoryCacheKey(uri) // 防止变形过程中图片闪烁
+                    .memoryCacheKey(uri)
                     .crossfade(true)
                     .build(),
                 contentDescription = null,
@@ -499,6 +568,36 @@ private fun PhotoBox(
     }
 }
 
+@Composable
+private fun AnimatedDetailItem(
+    delayMillis: Int,
+    content: @Composable () -> Unit
+) {
+    var visible by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        delay(delayMillis.toLong())
+        visible = true
+    }
+    val alpha by animateFloatAsState(
+        targetValue = if (visible) 1f else 0f,
+        animationSpec = tween(450, easing = FastOutSlowInEasing),
+        label = "alpha"
+    )
+    val translationY by animateDpAsState(
+        targetValue = if (visible) 0.dp else 60.dp,
+        animationSpec = tween(450, easing = FastOutSlowInEasing),
+        label = "translationY"
+    )
+    Box(
+        modifier = Modifier.graphicsLayer {
+            this.alpha = alpha
+            this.translationY = translationY.toPx()
+        }
+    ) {
+        content()
+    }
+}
+
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 private fun DetailScreen(
@@ -506,11 +605,13 @@ private fun DetailScreen(
     animatedVisibilityScope: AnimatedVisibilityScope,
     db: DbHelper,
     customer: Customer?,
+    allCustomers: List<Customer>,
     editing: Boolean,
     onBack: () -> Unit,
     onEdit: () -> Unit,
     onCancel: () -> Unit,
-    onSaved: () -> Unit
+    onSaved: () -> Unit,
+    onOpenRelation: (Long) -> Unit
 ) {
     if (editing) {
         EditCustomerScreen(
@@ -518,6 +619,7 @@ private fun DetailScreen(
             animatedVisibilityScope = animatedVisibilityScope,
             db = db,
             customer = customer,
+            allCustomers = allCustomers,
             onCancel = onCancel,
             onSaved = onSaved
         )
@@ -528,12 +630,13 @@ private fun DetailScreen(
             db = db,
             customer = customer,
             onBack = onBack,
-            onEdit = onEdit
+            onEdit = onEdit,
+            onOpenRelation = onOpenRelation
         )
     }
 }
 
-@OptIn(ExperimentalSharedTransitionApi::class)
+@OptIn(ExperimentalSharedTransitionApi::class, ExperimentalLayoutApi::class)
 @Composable
 private fun ReadOnlyDetailScreen(
     sharedTransitionScope: SharedTransitionScope,
@@ -541,11 +644,13 @@ private fun ReadOnlyDetailScreen(
     db: DbHelper,
     customer: Customer?,
     onBack: () -> Unit,
-    onEdit: () -> Unit
+    onEdit: () -> Unit,
+    onOpenRelation: (Long) -> Unit
 ) {
     if (customer == null) return
 
     val photos = remember(customer.id) { db.photos(customer.id) }
+    val relations = remember(customer.id) { db.relations(customer.id) }
     val density = LocalDensity.current
     val swipeThreshold = with(density) { 110.dp.toPx() }
 
@@ -585,7 +690,6 @@ private fun ReadOnlyDetailScreen(
                         modifier = Modifier
                             .fillMaxWidth()
                             .height(240.dp)
-                            // 接收共享图片
                             .sharedElement(
                                 state = rememberSharedContentState(key = "photo_${customer.id}"),
                                 animatedVisibilityScope = animatedVisibilityScope
@@ -599,48 +703,74 @@ private fun ReadOnlyDetailScreen(
                         text = customer.name,
                         style = MaterialTheme.typography.headlineMedium,
                         color = Ink,
-                        modifier = Modifier
-                            // 接收共享文字
-                            .sharedElement(
-                                state = rememberSharedContentState(key = "name_${customer.id}"),
-                                animatedVisibilityScope = animatedVisibilityScope
-                            )
+                        modifier = Modifier.sharedElement(
+                            state = rememberSharedContentState(key = "name_${customer.id}"),
+                            animatedVisibilityScope = animatedVisibilityScope
+                        )
                     )
                 }
 
                 item {
-                    val tags = if (customer.tags.isEmpty()) listOf("资料1" to "", "资料2" to "", "资料3" to "") else customer.tags
-                    SectionCard("资料标签") {
-                        tags.forEach { (label, value) -> TagReadOnlyRow(label, value) }
+                    AnimatedDetailItem(delayMillis = 100) {
+                        val tags = if (customer.tags.isEmpty()) listOf("资料1" to "", "资料2" to "", "资料3" to "") else customer.tags
+                        SectionCard("资料标签") {
+                            tags.forEach { (label, value) -> TagReadOnlyRow(label, value) }
+                        }
                     }
                 }
 
                 item {
-                    SectionCard("人物详情") {
-                        Text(text = customer.note.ifBlank { "暂无内容" }, style = MaterialTheme.typography.bodyLarge, color = Ink)
-                    }
-                }
-
-                item {
-                    SectionCard("图片资料") {
-                        if (photos.isEmpty()) {
-                            Text("暂无图片", color = Muted)
-                        } else {
-                            photos.forEach { photo ->
-                                Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
-                                    PhotoBox(
-                                        uri = photo.uri,
-                                        modifier = Modifier.fillMaxWidth().heightIn(min = 140.dp, max = 360.dp),
-                                        shape = RoundedCornerShape(18.dp),
-                                        contentScale = ContentScale.Fit
-                                    )
-                                    if (photo.caption.isNotBlank()) {
-                                        Text(
-                                            text = photo.caption,
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            color = Ink,
-                                            modifier = Modifier.padding(top = 8.dp)
+                    AnimatedDetailItem(delayMillis = 200) {
+                        SectionCard("亲属关系") {
+                            if (relations.isEmpty()) {
+                                Text("暂无亲属关系", color = Muted)
+                            } else {
+                                FlowRow(
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    relations.forEach { rel ->
+                                        AssistChip(
+                                            onClick = { onOpenRelation(rel.relatedId) },
+                                            label = { Text("${rel.relatedName} · ${rel.relation}") }
                                         )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                item {
+                    AnimatedDetailItem(delayMillis = 300) {
+                        SectionCard("人物详情") {
+                            Text(text = customer.note.ifBlank { "暂无内容" }, style = MaterialTheme.typography.bodyLarge, color = Ink)
+                        }
+                    }
+                }
+
+                item {
+                    AnimatedDetailItem(delayMillis = 400) {
+                        SectionCard("图片资料") {
+                            if (photos.isEmpty()) {
+                                Text("暂无图片", color = Muted)
+                            } else {
+                                photos.forEach { photo ->
+                                    Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+                                        PhotoBox(
+                                            uri = photo.uri,
+                                            modifier = Modifier.fillMaxWidth().heightIn(min = 140.dp, max = 360.dp),
+                                            shape = RoundedCornerShape(18.dp),
+                                            contentScale = ContentScale.Fit
+                                        )
+                                        if (photo.caption.isNotBlank()) {
+                                            Text(
+                                                text = photo.caption,
+                                                style = MaterialTheme.typography.bodyMedium,
+                                                color = Ink,
+                                                modifier = Modifier.padding(top = 8.dp)
+                                            )
+                                        }
                                     }
                                 }
                             }
@@ -659,6 +789,7 @@ private fun EditCustomerScreen(
     animatedVisibilityScope: AnimatedVisibilityScope,
     db: DbHelper,
     customer: Customer?,
+    allCustomers: List<Customer>,
     onCancel: () -> Unit,
     onSaved: () -> Unit
 ) {
@@ -680,6 +811,81 @@ private fun EditCustomerScreen(
         mutableStateListOf<CustomerPhoto>().apply {
             customer?.takeIf { it.id != 0L }?.let { addAll(db.photos(it.id)) }
         }
+    }
+
+    val relations = remember(customer?.id) {
+        mutableStateListOf<CustomerRelation>().apply {
+            customer?.takeIf { it.id != 0L }?.let { addAll(db.relations(it.id)) }
+        }
+    }
+
+    var showAddRelationDialog by remember { mutableStateOf(false) }
+
+    if (showAddRelationDialog) {
+        val availableCustomers = allCustomers.filter { it.id != customer?.id }
+        var selectedCustomer by remember { mutableStateOf<Customer?>(null) }
+        var relationLabel by remember { mutableStateOf("") }
+        var expanded by remember { mutableStateOf(false) }
+
+        AlertDialog(
+            onDismissRequest = { showAddRelationDialog = false },
+            title = { Text("添加亲属关系") },
+            text = {
+                Column {
+                    if (availableCustomers.isEmpty()) {
+                        Text("没有其他客户可供关联", color = Muted)
+                    } else {
+                        Box {
+                            OutlinedButton(
+                                onClick = { expanded = true },
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(12.dp)
+                            ) {
+                                Text(selectedCustomer?.name ?: "选择关联客户")
+                            }
+                            DropdownMenu(
+                                expanded = expanded,
+                                onDismissRequest = { expanded = false }
+                            ) {
+                                availableCustomers.forEach { c ->
+                                    DropdownMenuItem(
+                                        text = { Text(c.name) },
+                                        onClick = {
+                                            selectedCustomer = c
+                                            expanded = false
+                                        }
+                                    )
+                                }
+                            }
+                        }
+                        Spacer(Modifier.height(12.dp))
+                        OutlinedTextField(
+                            value = relationLabel,
+                            onValueChange = { relationLabel = it },
+                            label = { Text("关系（如：朋友、父子）") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        val c = selectedCustomer
+                        if (c != null && relationLabel.isNotBlank()) {
+                            relations.add(CustomerRelation(c.id, c.name, relationLabel.trim()))
+                        }
+                        showAddRelationDialog = false
+                    },
+                    enabled = selectedCustomer != null && relationLabel.isNotBlank()
+                ) { Text("添加") }
+            },
+            dismissButton = {
+                TextButton(onClick = { showAddRelationDialog = false }) { Text("取消") }
+            }
+        )
     }
 
     fun persist(uri: Uri) {
@@ -711,6 +917,7 @@ private fun EditCustomerScreen(
         val savedId = db.save(Customer(id = customer?.id ?: 0L, name = trimmedName, photo = mainPhoto, tags = newTags, note = note))
         if (savedId > 0L) {
             db.savePhotos(savedId, photos)
+            db.saveRelations(savedId, relations)
             onSaved()
         } else {
             Toast.makeText(context, "保存失败，请重试", Toast.LENGTH_SHORT).show()
@@ -740,7 +947,6 @@ private fun EditCustomerScreen(
                                 .fillMaxWidth()
                                 .height(240.dp)
                                 .clickable { mainPicker.launch(arrayOf("image/*")) }
-                                // 与详情页共享照片元素
                                 .sharedElement(
                                     state = rememberSharedContentState(key = "photo_${customer?.id ?: 0L}"),
                                     animatedVisibilityScope = animatedVisibilityScope
@@ -754,80 +960,146 @@ private fun EditCustomerScreen(
                 }
 
                 item {
-                    OutlinedTextField(
-                        value = name,
-                        onValueChange = { name = it },
-                        modifier = Modifier.fillMaxWidth(),
-                        label = { Text("姓名") },
-                        singleLine = true,
-                        shape = RoundedCornerShape(16.dp)
-                    )
-                }
-
-                item { SectionTitle("资料标签") }
-
-                itemsIndexed(tags) { index, tag ->
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
+                    AnimatedDetailItem(delayMillis = 100) {
                         OutlinedTextField(
-                            value = tag.label,
-                            onValueChange = { tags[index] = tag.copy(label = it) },
-                            modifier = Modifier.width(104.dp),
-                            label = { Text("标签") },
+                            value = name,
+                            onValueChange = { name = it },
+                            modifier = Modifier.fillMaxWidth(),
+                            label = { Text("姓名") },
                             singleLine = true,
-                            shape = RoundedCornerShape(14.dp)
-                        )
-                        OutlinedTextField(
-                            value = tag.value,
-                            onValueChange = { tags[index] = tag.copy(value = it) },
-                            modifier = Modifier.weight(1f),
-                            label = { Text("内容") },
-                            singleLine = true,
-                            shape = RoundedCornerShape(14.dp)
+                            shape = RoundedCornerShape(16.dp)
                         )
                     }
                 }
 
                 item {
-                    OutlinedButton(
-                        onClick = { tags.add(TagEdit("新资料", "")) },
-                        modifier = Modifier.fillMaxWidth().height(48.dp),
-                        shape = RoundedCornerShape(16.dp)
-                    ) { Text("＋ 添加更多资料") }
+                    AnimatedDetailItem(delayMillis = 150) {
+                        SectionTitle("资料标签")
+                    }
                 }
 
-                item { SectionTitle("人物详情") }
+                itemsIndexed(tags) { index, tag ->
+                    AnimatedDetailItem(delayMillis = 200 + index * 50) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedTextField(
+                                value = tag.label,
+                                onValueChange = { tags[index] = tag.copy(label = it) },
+                                modifier = Modifier.width(104.dp),
+                                label = { Text("标签") },
+                                singleLine = true,
+                                shape = RoundedCornerShape(14.dp)
+                            )
+                            OutlinedTextField(
+                                value = tag.value,
+                                onValueChange = { tags[index] = tag.copy(value = it) },
+                                modifier = Modifier.weight(1f),
+                                label = { Text("内容") },
+                                singleLine = true,
+                                shape = RoundedCornerShape(14.dp)
+                            )
+                        }
+                    }
+                }
 
                 item {
-                    OutlinedTextField(
-                        value = note,
-                        onValueChange = { note = it },
-                        modifier = Modifier.fillMaxWidth(),
-                        placeholder = { Text("填写人物详情") },
-                        minLines = 5,
-                        shape = RoundedCornerShape(16.dp)
-                    )
+                    AnimatedDetailItem(delayMillis = 350) {
+                        OutlinedButton(
+                            onClick = { tags.add(TagEdit("新资料", "")) },
+                            modifier = Modifier.fillMaxWidth().height(48.dp),
+                            shape = RoundedCornerShape(16.dp)
+                        ) { Text("＋ 添加更多资料") }
+                    }
                 }
 
-                item { SectionTitle("图片资料") }
+                item {
+                    AnimatedDetailItem(delayMillis = 400) {
+                        SectionTitle("亲属关系")
+                    }
+                }
+
+                itemsIndexed(relations) { index, rel ->
+                    AnimatedDetailItem(delayMillis = 450 + index * 50) {
+                        Surface(
+                            modifier = Modifier.fillMaxWidth(),
+                            shape = RoundedCornerShape(12.dp),
+                            color = CardBg,
+                            shadowElevation = 1.dp
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "${rel.relatedName}  ·  ${rel.relation}",
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = Ink,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                IconButton(onClick = { relations.removeAt(index) }) {
+                                    Icon(Icons.Default.Delete, contentDescription = "删除", tint = Muted)
+                                }
+                            }
+                        }
+                    }
+                }
+
+                item {
+                    AnimatedDetailItem(delayMillis = 500) {
+                        OutlinedButton(
+                            onClick = { showAddRelationDialog = true },
+                            modifier = Modifier.fillMaxWidth().height(48.dp),
+                            shape = RoundedCornerShape(16.dp)
+                        ) { Text("＋ 添加亲属关系") }
+                    }
+                }
+
+                item {
+                    AnimatedDetailItem(delayMillis = 550) {
+                        SectionTitle("人物详情")
+                    }
+                }
+
+                item {
+                    AnimatedDetailItem(delayMillis = 600) {
+                        OutlinedTextField(
+                            value = note,
+                            onValueChange = { note = it },
+                            modifier = Modifier.fillMaxWidth(),
+                            placeholder = { Text("填写人物详情") },
+                            minLines = 5,
+                            shape = RoundedCornerShape(16.dp)
+                        )
+                    }
+                }
+
+                item {
+                    AnimatedDetailItem(delayMillis = 650) {
+                        SectionTitle("图片资料")
+                    }
+                }
 
                 itemsIndexed(photos) { index, photo ->
-                    PhotoEditCard(
-                        photo = photo,
-                        onChange = { photos[index] = photo.copy(caption = it) },
-                        onDelete = { photos.removeAt(index) }
-                    )
+                    AnimatedDetailItem(delayMillis = 700 + index * 50) {
+                        PhotoEditCard(
+                            photo = photo,
+                            onChange = { photos[index] = photo.copy(caption = it) },
+                            onDelete = { photos.removeAt(index) }
+                        )
+                    }
                 }
 
                 item {
-                    OutlinedButton(
-                        onClick = { multiPicker.launch(arrayOf("image/*")) },
-                        modifier = Modifier.fillMaxWidth().height(48.dp),
-                        shape = RoundedCornerShape(16.dp)
-                    ) { Text("＋ 添加图片（可多选）") }
+                    AnimatedDetailItem(delayMillis = 800) {
+                        OutlinedButton(
+                            onClick = { multiPicker.launch(arrayOf("image/*")) },
+                            modifier = Modifier.fillMaxWidth().height(48.dp),
+                            shape = RoundedCornerShape(16.dp)
+                        ) { Text("＋ 添加图片（可多选）") }
+                    }
                 }
             }
         }
