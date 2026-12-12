@@ -13,12 +13,7 @@ import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.animation.AnimatedContent
-import androidx.compose.animation.fadeIn
-import androidx.compose.animation.fadeOut
-import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.togetherWith
+import androidx.compose.animation.*
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
@@ -60,6 +55,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -100,17 +96,8 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, "customers.db", nul
                         val o = arr.getJSONObject(i)
                         tags.add(o.optString("label") to o.optString("value"))
                     }
-                } catch (_: Exception) {
-                }
-                result.add(
-                    Customer(
-                        c.getLong(0),
-                        c.getString(1) ?: "",
-                        c.getString(2) ?: "",
-                        tags,
-                        c.getString(4) ?: ""
-                    )
-                )
+                } catch (_: Exception) {}
+                result.add(Customer(c.getLong(0), c.getString(1) ?: "", c.getString(2) ?: "", tags, c.getString(4) ?: ""))
             }
         }
         return result
@@ -211,12 +198,7 @@ private val AppShapes = Shapes(
 
 @Composable
 private fun CustomerArchiveTheme(content: @Composable () -> Unit) {
-    MaterialTheme(
-        colorScheme = AppColors,
-        typography = AppTypography,
-        shapes = AppShapes,
-        content = content
-    )
+    MaterialTheme(colorScheme = AppColors, typography = AppTypography, shapes = AppShapes, content = content)
 }
 
 class MainActivity : ComponentActivity() {
@@ -240,6 +222,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 private fun CustomerArchiveApp(db: DbHelper) {
     val context = LocalContext.current
@@ -248,13 +231,8 @@ private fun CustomerArchiveApp(db: DbHelper) {
     var screen by remember { mutableStateOf<Screen>(Screen.List) }
     var pendingDelete by remember { mutableStateOf<Customer?>(null) }
 
-    fun refresh() {
-        customers = db.all()
-    }
-
-    fun toast(message: String) {
-        Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
-    }
+    fun refresh() { customers = db.all() }
+    fun toast(message: String) { Toast.makeText(context, message, Toast.LENGTH_SHORT).show() }
 
     BackHandler(enabled = screen != Screen.List) {
         screen = Screen.List
@@ -273,72 +251,72 @@ private fun CustomerArchiveApp(db: DbHelper) {
                     toast("已删除 ${item.name}")
                 }) { Text("删除") }
             },
-            dismissButton = {
-                TextButton(onClick = { pendingDelete = null }) { Text("取消") }
-            }
+            dismissButton = { TextButton(onClick = { pendingDelete = null }) { Text("取消") } }
         )
     }
 
-    // 最外层包裹 Surface 统一底色，避免滑动切换时漏白
     Surface(
         modifier = Modifier.fillMaxSize(),
         color = MaterialTheme.colorScheme.background
     ) {
-        AnimatedContent(
-            targetState = screen,
-            modifier = Modifier.fillMaxSize(),
-            transitionSpec = {
-                if (targetState is Screen.Detail) {
-                    (slideInHorizontally(
-                        animationSpec = tween(360, easing = FastOutSlowInEasing)
-                    ) { it / 4 } + fadeIn(tween(240))) togetherWith
-                            (slideOutHorizontally(animationSpec = tween(300)) { -it / 6 } + fadeOut(tween(180)))
-                } else {
-                    (slideInHorizontally(animationSpec = tween(320)) { -it / 5 } + fadeIn(tween(240))) togetherWith
-                            (slideOutHorizontally(animationSpec = tween(280)) { it / 5 } + fadeOut(tween(180)))
-                }
-            },
-            label = "screen"
-        ) { current ->
-            when (current) {
-                Screen.List -> {
-                    val filtered = customers.filter { it.name.contains(query, true) }
-                    CustomerListScreen(
-                        customers = filtered,
-                        query = query,
-                        onQueryChange = { query = it },
-                        onAdd = { screen = Screen.Detail(null, true) },
-                        onOpen = { screen = Screen.Detail(it.id, false) },
-                        onLongDelete = { pendingDelete = it }
-                    )
-                }
+        // 开启共享元素过渡
+        SharedTransitionLayout {
+            AnimatedContent(
+                targetState = screen,
+                modifier = Modifier.fillMaxSize(),
+                // 页面切换改为纯淡入淡出，位置和缩放交由 SharedElement 处理
+                transitionSpec = {
+                    fadeIn(tween(350)) togetherWith fadeOut(tween(350))
+                },
+                label = "screen"
+            ) { current ->
+                when (current) {
+                    Screen.List -> {
+                        val filtered = customers.filter { it.name.contains(query, true) }
+                        CustomerListScreen(
+                            sharedTransitionScope = this@SharedTransitionLayout,
+                            animatedVisibilityScope = this@AnimatedContent,
+                            customers = filtered,
+                            query = query,
+                            onQueryChange = { query = it },
+                            onAdd = { screen = Screen.Detail(null, true) },
+                            onOpen = { screen = Screen.Detail(it.id, false) },
+                            onLongDelete = { pendingDelete = it }
+                        )
+                    }
 
-                is Screen.Detail -> {
-                    val customer = current.customerId?.let { id -> customers.find { it.id == id } }
-                    DetailScreen(
-                        db = db,
-                        customer = customer,
-                        editing = current.editing,
-                        onBack = { screen = Screen.List },
-                        onEdit = { customer?.let { screen = Screen.Detail(it.id, true) } },
-                        onCancel = {
-                            if (customer != null) screen = Screen.Detail(customer.id, false)
-                            else screen = Screen.List
-                        },
-                        onSaved = {
-                            refresh()
-                            screen = Screen.List
-                            toast("已保存")
-                        }
-                    )
+                    is Screen.Detail -> {
+                        val customer = current.customerId?.let { id -> customers.find { it.id == id } }
+                        DetailScreen(
+                            sharedTransitionScope = this@SharedTransitionLayout,
+                            animatedVisibilityScope = this@AnimatedContent,
+                            db = db,
+                            customer = customer,
+                            editing = current.editing,
+                            onBack = { screen = Screen.List },
+                            onEdit = { customer?.let { screen = Screen.Detail(it.id, true) } },
+                            onCancel = {
+                                if (customer != null) screen = Screen.Detail(customer.id, false)
+                                else screen = Screen.List
+                            },
+                            onSaved = {
+                                refresh()
+                                screen = Screen.List
+                                toast("已保存")
+                            }
+                        )
+                    }
                 }
             }
         }
     }
 }
 
+@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 private fun CustomerListScreen(
+    sharedTransitionScope: SharedTransitionScope,
+    animatedVisibilityScope: AnimatedVisibilityScope,
     customers: List<Customer>,
     query: String,
     onQueryChange: (String) -> Unit,
@@ -346,133 +324,146 @@ private fun CustomerListScreen(
     onOpen: (Customer) -> Unit,
     onLongDelete: (Customer) -> Unit
 ) {
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(Brush.verticalGradient(listOf(WarmBgTop, WarmBg)))
-    ) {
-        Column(
+    with(sharedTransitionScope) {
+        Box(
             modifier = Modifier
                 .fillMaxSize()
-                .statusBarsPadding() // 这里避开了状态栏
+                .background(Brush.verticalGradient(listOf(WarmBgTop, WarmBg)))
         ) {
-            Text(
-                text = "客户档案",
-                style = MaterialTheme.typography.headlineMedium,
-                color = Ink,
-                modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 10.dp)
-            )
-
-            OutlinedTextField(
-                value = query,
-                onValueChange = onQueryChange,
+            Column(
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 20.dp),
-                placeholder = { Text("搜索客户") },
-                leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
-                singleLine = true,
-                shape = RoundedCornerShape(20.dp)
-            )
+                    .fillMaxSize()
+                    .statusBarsPadding()
+            ) {
+                Text(
+                    text = "客户档案",
+                    style = MaterialTheme.typography.headlineMedium,
+                    color = Ink,
+                    modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 10.dp)
+                )
 
-            if (customers.isEmpty()) {
-                Box(
+                OutlinedTextField(
+                    value = query,
+                    onValueChange = onQueryChange,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .weight(1f),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                        Icon(
-                            Icons.Default.Person,
-                            contentDescription = null,
-                            modifier = Modifier.size(64.dp),
-                            tint = Color(0xFFB4AAA0)
-                        )
-                        Spacer(Modifier.height(12.dp))
-                        Text(
-                            text = if (query.isBlank()) "还没有客户，点右下角添加" else "没有匹配的客户",
-                            color = Muted,
-                            style = MaterialTheme.typography.bodyLarge
-                        )
+                        .padding(horizontal = 20.dp),
+                    placeholder = { Text("搜索客户") },
+                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(20.dp)
+                )
+
+                if (customers.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Icon(Icons.Default.Person, contentDescription = null, modifier = Modifier.size(64.dp), tint = Color(0xFFB4AAA0))
+                            Spacer(Modifier.height(12.dp))
+                            Text(
+                                text = if (query.isBlank()) "还没有客户，点右下角添加" else "没有匹配的客户",
+                                color = Muted,
+                                style = MaterialTheme.typography.bodyLarge
+                            )
+                        }
                     }
-                }
-            } else {
-                LazyVerticalGrid(
-                    columns = GridCells.Fixed(2),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .weight(1f),
-                    contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 110.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(14.dp)
-                ) {
-                    items(customers, key = { it.id }) { item ->
-                        CustomerCard(
-                            item = item,
-                            onOpen = onOpen,
-                            onLongDelete = onLongDelete
-                        )
+                } else {
+                    LazyVerticalGrid(
+                        columns = GridCells.Fixed(2),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f),
+                        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 110.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(14.dp)
+                    ) {
+                        items(customers, key = { it.id }) { item ->
+                            CustomerCard(
+                                sharedTransitionScope = sharedTransitionScope,
+                                animatedVisibilityScope = animatedVisibilityScope,
+                                item = item,
+                                onOpen = onOpen,
+                                onLongDelete = onLongDelete
+                            )
+                        }
                     }
                 }
             }
-        }
 
-        FloatingActionButton(
-            onClick = onAdd,
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .navigationBarsPadding() // 这里避开了底部导航栏
-                .padding(22.dp)
-                .size(64.dp),
-            shape = CircleShape,
-            containerColor = MaterialTheme.colorScheme.primary,
-            contentColor = Color.White,
-            elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 8.dp)
-        ) {
-            Icon(Icons.Default.Add, contentDescription = "新增", modifier = Modifier.size(34.dp))
+            FloatingActionButton(
+                onClick = onAdd,
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .navigationBarsPadding()
+                    .padding(22.dp)
+                    .size(64.dp),
+                shape = CircleShape,
+                containerColor = MaterialTheme.colorScheme.primary,
+                contentColor = Color.White,
+                elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 8.dp)
+            ) {
+                Icon(Icons.Default.Add, contentDescription = "新增", modifier = Modifier.size(34.dp))
+            }
         }
     }
 }
 
-@OptIn(ExperimentalFoundationApi::class)
+@OptIn(ExperimentalFoundationApi::class, ExperimentalSharedTransitionApi::class)
 @Composable
 private fun CustomerCard(
+    sharedTransitionScope: SharedTransitionScope,
+    animatedVisibilityScope: AnimatedVisibilityScope,
     item: Customer,
     onOpen: (Customer) -> Unit,
     onLongDelete: (Customer) -> Unit
 ) {
-    Surface(
-        modifier = Modifier
-            .height(212.dp)
-            .combinedClickable(
-                onClick = { onOpen(item) },
-                onLongClick = { onLongDelete(item) }
-            ),
-        shape = RoundedCornerShape(24.dp),
-        color = CardBg,
-        shadowElevation = 8.dp
-    ) {
-        Column(Modifier.padding(8.dp)) {
-            PhotoBox(
-                uri = item.photo,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(142.dp),
-                shape = RoundedCornerShape(18.dp)
-            )
-            Spacer(Modifier.height(4.dp))
-            Text(
-                text = item.name,
-                style = MaterialTheme.typography.titleMedium,
-                color = Ink,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                textAlign = TextAlign.Center,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 4.dp, vertical = 6.dp)
-            )
+    with(sharedTransitionScope) {
+        Surface(
+            modifier = Modifier
+                .height(212.dp)
+                .combinedClickable(
+                    onClick = { onOpen(item) },
+                    onLongClick = { onLongDelete(item) }
+                ),
+            shape = RoundedCornerShape(24.dp),
+            color = CardBg,
+            shadowElevation = 8.dp
+        ) {
+            Column(Modifier.padding(8.dp)) {
+                PhotoBox(
+                    uri = item.photo,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(142.dp)
+                        // 共享图片元素
+                        .sharedElement(
+                            state = rememberSharedContentState(key = "photo_${item.id}"),
+                            animatedVisibilityScope = animatedVisibilityScope
+                        ),
+                    shape = RoundedCornerShape(18.dp)
+                )
+                Spacer(Modifier.height(4.dp))
+                Text(
+                    text = item.name,
+                    style = MaterialTheme.typography.titleMedium,
+                    color = Ink,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    textAlign = TextAlign.Center,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 4.dp, vertical = 6.dp)
+                        // 共享文字元素
+                        .sharedElement(
+                            state = rememberSharedContentState(key = "name_${item.id}"),
+                            animatedVisibilityScope = animatedVisibilityScope
+                        )
+                )
+            }
         }
     }
 }
@@ -484,6 +475,7 @@ private fun PhotoBox(
     shape: Shape = RoundedCornerShape(18.dp),
     contentScale: ContentScale = ContentScale.Crop
 ) {
+    val context = LocalContext.current
     Box(
         modifier = modifier
             .clip(shape)
@@ -492,24 +484,26 @@ private fun PhotoBox(
     ) {
         if (uri.isNotBlank()) {
             AsyncImage(
-                model = Uri.parse(uri),
+                model = ImageRequest.Builder(context)
+                    .data(Uri.parse(uri))
+                    .memoryCacheKey(uri) // 防止变形过程中图片闪烁
+                    .crossfade(true)
+                    .build(),
                 contentDescription = null,
                 contentScale = contentScale,
                 modifier = Modifier.fillMaxSize()
             )
         } else {
-            Icon(
-                Icons.Default.Person,
-                contentDescription = null,
-                tint = Color(0xFFB0A69B),
-                modifier = Modifier.size(54.dp)
-            )
+            Icon(Icons.Default.Person, contentDescription = null, tint = Color(0xFFB0A69B), modifier = Modifier.size(54.dp))
         }
     }
 }
 
+@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 private fun DetailScreen(
+    sharedTransitionScope: SharedTransitionScope,
+    animatedVisibilityScope: AnimatedVisibilityScope,
     db: DbHelper,
     customer: Customer?,
     editing: Boolean,
@@ -520,6 +514,8 @@ private fun DetailScreen(
 ) {
     if (editing) {
         EditCustomerScreen(
+            sharedTransitionScope = sharedTransitionScope,
+            animatedVisibilityScope = animatedVisibilityScope,
             db = db,
             customer = customer,
             onCancel = onCancel,
@@ -527,6 +523,8 @@ private fun DetailScreen(
         )
     } else {
         ReadOnlyDetailScreen(
+            sharedTransitionScope = sharedTransitionScope,
+            animatedVisibilityScope = animatedVisibilityScope,
             db = db,
             customer = customer,
             onBack = onBack,
@@ -535,8 +533,11 @@ private fun DetailScreen(
     }
 }
 
+@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 private fun ReadOnlyDetailScreen(
+    sharedTransitionScope: SharedTransitionScope,
+    animatedVisibilityScope: AnimatedVisibilityScope,
     db: DbHelper,
     customer: Customer?,
     onBack: () -> Unit,
@@ -548,104 +549,99 @@ private fun ReadOnlyDetailScreen(
     val density = LocalDensity.current
     val swipeThreshold = with(density) { 110.dp.toPx() }
 
-    Scaffold(
-        containerColor = WarmBg,
-        modifier = Modifier.pointerInput(customer.id, swipeThreshold) {
-            var total = 0f
-            detectHorizontalDragGestures(
-                onDragStart = { total = 0f },
-                onDragEnd = {
-                    if (total > swipeThreshold) onBack()
-                    total = 0f
-                },
-                onDragCancel = { total = 0f },
-                onHorizontalDrag = { change, dragAmount ->
-                    if (dragAmount > 0) total += dragAmount
-                    change.consume()
-                }
-            )
-        },
-        bottomBar = {
-            DetailBottomBar(onBack = onBack, onEdit = onEdit)
-        }
-    ) { padding ->
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(), // 不再强制 padding 限制边界
-            contentPadding = PaddingValues(
-                start = 20.dp,
-                end = 20.dp,
-                top = 16.dp + padding.calculateTopPadding(), // 动态算上状态栏高度
-                bottom = 24.dp + padding.calculateBottomPadding() // 动态算上底栏高度
-            ),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
-        ) {
-            item {
-                PhotoBox(
-                    uri = customer.photo,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(240.dp),
-                    shape = RoundedCornerShape(26.dp)
-                )
-            }
-
-            item {
-                Text(
-                    text = customer.name,
-                    style = MaterialTheme.typography.headlineMedium,
-                    color = Ink
-                )
-            }
-
-            item {
-                val tags = if (customer.tags.isEmpty()) {
-                    listOf("资料1" to "", "资料2" to "", "资料3" to "")
-                } else {
-                    customer.tags
-                }
-                SectionCard("资料标签") {
-                    tags.forEach { (label, value) ->
-                        TagReadOnlyRow(label, value)
+    with(sharedTransitionScope) {
+        Scaffold(
+            containerColor = WarmBg,
+            modifier = Modifier.pointerInput(customer.id, swipeThreshold) {
+                var total = 0f
+                detectHorizontalDragGestures(
+                    onDragStart = { total = 0f },
+                    onDragEnd = {
+                        if (total > swipeThreshold) onBack()
+                        total = 0f
+                    },
+                    onDragCancel = { total = 0f },
+                    onHorizontalDrag = { change, dragAmount ->
+                        if (dragAmount > 0) total += dragAmount
+                        change.consume()
                     }
-                }
-            }
-
-            item {
-                SectionCard("人物详情") {
-                    Text(
-                        text = customer.note.ifBlank { "暂无内容" },
-                        style = MaterialTheme.typography.bodyLarge,
-                        color = Ink
+                )
+            },
+            bottomBar = { DetailBottomBar(onBack = onBack, onEdit = onEdit) }
+        ) { padding ->
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(
+                    start = 20.dp,
+                    end = 20.dp,
+                    top = 16.dp + padding.calculateTopPadding(),
+                    bottom = 24.dp + padding.calculateBottomPadding()
+                ),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                item {
+                    PhotoBox(
+                        uri = customer.photo,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(240.dp)
+                            // 接收共享图片
+                            .sharedElement(
+                                state = rememberSharedContentState(key = "photo_${customer.id}"),
+                                animatedVisibilityScope = animatedVisibilityScope
+                            ),
+                        shape = RoundedCornerShape(26.dp)
                     )
                 }
-            }
 
-            item {
-                SectionCard("图片资料") {
-                    if (photos.isEmpty()) {
-                        Text("暂无图片", color = Muted)
-                    } else {
-                        photos.forEach { photo ->
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(vertical = 6.dp)
-                            ) {
-                                PhotoBox(
-                                    uri = photo.uri,
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .heightIn(min = 140.dp, max = 360.dp),
-                                    shape = RoundedCornerShape(18.dp),
-                                    contentScale = ContentScale.Fit
-                                )
-                                if (photo.caption.isNotBlank()) {
-                                    Text(
-                                        text = photo.caption,
-                                        style = MaterialTheme.typography.bodyMedium,
-                                        color = Ink,
-                                        modifier = Modifier.padding(top = 8.dp)
+                item {
+                    Text(
+                        text = customer.name,
+                        style = MaterialTheme.typography.headlineMedium,
+                        color = Ink,
+                        modifier = Modifier
+                            // 接收共享文字
+                            .sharedElement(
+                                state = rememberSharedContentState(key = "name_${customer.id}"),
+                                animatedVisibilityScope = animatedVisibilityScope
+                            )
+                    )
+                }
+
+                item {
+                    val tags = if (customer.tags.isEmpty()) listOf("资料1" to "", "资料2" to "", "资料3" to "") else customer.tags
+                    SectionCard("资料标签") {
+                        tags.forEach { (label, value) -> TagReadOnlyRow(label, value) }
+                    }
+                }
+
+                item {
+                    SectionCard("人物详情") {
+                        Text(text = customer.note.ifBlank { "暂无内容" }, style = MaterialTheme.typography.bodyLarge, color = Ink)
+                    }
+                }
+
+                item {
+                    SectionCard("图片资料") {
+                        if (photos.isEmpty()) {
+                            Text("暂无图片", color = Muted)
+                        } else {
+                            photos.forEach { photo ->
+                                Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+                                    PhotoBox(
+                                        uri = photo.uri,
+                                        modifier = Modifier.fillMaxWidth().heightIn(min = 140.dp, max = 360.dp),
+                                        shape = RoundedCornerShape(18.dp),
+                                        contentScale = ContentScale.Fit
                                     )
+                                    if (photo.caption.isNotBlank()) {
+                                        Text(
+                                            text = photo.caption,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = Ink,
+                                            modifier = Modifier.padding(top = 8.dp)
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -656,8 +652,11 @@ private fun ReadOnlyDetailScreen(
     }
 }
 
+@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 private fun EditCustomerScreen(
+    sharedTransitionScope: SharedTransitionScope,
+    animatedVisibilityScope: AnimatedVisibilityScope,
     db: DbHelper,
     customer: Customer?,
     onCancel: () -> Unit,
@@ -672,13 +671,8 @@ private fun EditCustomerScreen(
     val tags = remember(customer?.id) {
         mutableStateListOf<TagEdit>().apply {
             val existing = customer?.tags.orEmpty()
-            if (existing.isNotEmpty()) {
-                existing.forEach { add(TagEdit(it.first, it.second)) }
-            } else {
-                add(TagEdit("资料1", ""))
-                add(TagEdit("资料2", ""))
-                add(TagEdit("资料3", ""))
-            }
+            if (existing.isNotEmpty()) existing.forEach { add(TagEdit(it.first, it.second)) }
+            else { add(TagEdit("资料1", "")); add(TagEdit("资料2", "")); add(TagEdit("资料3", "")) }
         }
     }
 
@@ -690,28 +684,19 @@ private fun EditCustomerScreen(
 
     fun persist(uri: Uri) {
         try {
-            context.contentResolver.takePersistableUriPermission(
-                uri,
-                Intent.FLAG_GRANT_READ_URI_PERMISSION
-            )
-        } catch (_: Exception) {
-        }
+            context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        } catch (_: Exception) {}
     }
 
     val mainPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
-        uri?.let {
-            persist(it)
-            mainPhoto = it.toString()
-        }
+        uri?.let { persist(it); mainPhoto = it.toString() }
     }
 
     val multiPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         uris.forEach { uri ->
             persist(uri)
             val value = uri.toString()
-            if (photos.none { it.uri == value }) {
-                photos.add(CustomerPhoto(value, ""))
-            }
+            if (photos.none { it.uri == value }) photos.add(CustomerPhoto(value, ""))
         }
     }
 
@@ -721,21 +706,9 @@ private fun EditCustomerScreen(
             Toast.makeText(context, "请填写姓名", Toast.LENGTH_SHORT).show()
             return
         }
-        val newTags = tags
-            .map { it.label.trim() to it.value.trim() }
-            .filter { it.first.isNotBlank() }
-            .toMutableList()
+        val newTags = tags.map { it.label.trim() to it.value.trim() }.filter { it.first.isNotBlank() }.toMutableList()
 
-        val savedId = db.save(
-            Customer(
-                id = customer?.id ?: 0L,
-                name = trimmedName,
-                photo = mainPhoto,
-                tags = newTags,
-                note = note
-            )
-        )
-
+        val savedId = db.save(Customer(id = customer?.id ?: 0L, name = trimmedName, photo = mainPhoto, tags = newTags, note = note))
         if (savedId > 0L) {
             db.savePhotos(savedId, photos)
             onSaved()
@@ -744,120 +717,117 @@ private fun EditCustomerScreen(
         }
     }
 
-    Scaffold(
-        containerColor = WarmBg,
-        bottomBar = {
-            EditBottomBar(onCancel = onCancel, onSave = { save() })
-        }
-    ) { padding ->
-        LazyColumn(
-            modifier = Modifier.fillMaxSize(), // 不再强制 padding 限制边界
-            contentPadding = PaddingValues(
-                start = 20.dp,
-                end = 20.dp,
-                top = 16.dp + padding.calculateTopPadding(), // 动态算上状态栏高度
-                bottom = 24.dp + padding.calculateBottomPadding() // 动态算上底栏高度
-            ),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
-        ) {
-            item {
-                Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                    PhotoBox(
-                        uri = mainPhoto,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(240.dp)
-                            .clickable { mainPicker.launch(arrayOf("image/*")) },
-                        shape = RoundedCornerShape(26.dp)
-                    )
-                    TextButton(onClick = { mainPicker.launch(arrayOf("image/*")) }) {
-                        Text(if (mainPhoto.isBlank()) "选择主图" else "更换主图")
+    with(sharedTransitionScope) {
+        Scaffold(
+            containerColor = WarmBg,
+            bottomBar = { EditBottomBar(onCancel = onCancel, onSave = { save() }) }
+        ) { padding ->
+            LazyColumn(
+                modifier = Modifier.fillMaxSize(),
+                contentPadding = PaddingValues(
+                    start = 20.dp,
+                    end = 20.dp,
+                    top = 16.dp + padding.calculateTopPadding(),
+                    bottom = 24.dp + padding.calculateBottomPadding()
+                ),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                item {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        PhotoBox(
+                            uri = mainPhoto,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(240.dp)
+                                .clickable { mainPicker.launch(arrayOf("image/*")) }
+                                // 与详情页共享照片元素
+                                .sharedElement(
+                                    state = rememberSharedContentState(key = "photo_${customer?.id ?: 0L}"),
+                                    animatedVisibilityScope = animatedVisibilityScope
+                                ),
+                            shape = RoundedCornerShape(26.dp)
+                        )
+                        TextButton(onClick = { mainPicker.launch(arrayOf("image/*")) }) {
+                            Text(if (mainPhoto.isBlank()) "选择主图" else "更换主图")
+                        }
                     }
                 }
-            }
 
-            item {
-                OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    label = { Text("姓名") },
-                    singleLine = true,
-                    shape = RoundedCornerShape(16.dp)
-                )
-            }
-
-            item { SectionTitle("资料标签") }
-
-            itemsIndexed(tags) { index, tag ->
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
+                item {
                     OutlinedTextField(
-                        value = tag.label,
-                        onValueChange = { tags[index] = tag.copy(label = it) },
-                        modifier = Modifier.width(104.dp),
-                        label = { Text("标签") },
+                        value = name,
+                        onValueChange = { name = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text("姓名") },
                         singleLine = true,
-                        shape = RoundedCornerShape(14.dp)
-                    )
-                    OutlinedTextField(
-                        value = tag.value,
-                        onValueChange = { tags[index] = tag.copy(value = it) },
-                        modifier = Modifier.weight(1f),
-                        label = { Text("内容") },
-                        singleLine = true,
-                        shape = RoundedCornerShape(14.dp)
+                        shape = RoundedCornerShape(16.dp)
                     )
                 }
-            }
 
-            item {
-                OutlinedButton(
-                    onClick = { tags.add(TagEdit("新资料", "")) },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp),
-                    shape = RoundedCornerShape(16.dp)
-                ) {
-                    Text("＋ 添加更多资料")
+                item { SectionTitle("资料标签") }
+
+                itemsIndexed(tags) { index, tag ->
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        OutlinedTextField(
+                            value = tag.label,
+                            onValueChange = { tags[index] = tag.copy(label = it) },
+                            modifier = Modifier.width(104.dp),
+                            label = { Text("标签") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp)
+                        )
+                        OutlinedTextField(
+                            value = tag.value,
+                            onValueChange = { tags[index] = tag.copy(value = it) },
+                            modifier = Modifier.weight(1f),
+                            label = { Text("内容") },
+                            singleLine = true,
+                            shape = RoundedCornerShape(14.dp)
+                        )
+                    }
                 }
-            }
 
-            item { SectionTitle("人物详情") }
+                item {
+                    OutlinedButton(
+                        onClick = { tags.add(TagEdit("新资料", "")) },
+                        modifier = Modifier.fillMaxWidth().height(48.dp),
+                        shape = RoundedCornerShape(16.dp)
+                    ) { Text("＋ 添加更多资料") }
+                }
 
-            item {
-                OutlinedTextField(
-                    value = note,
-                    onValueChange = { note = it },
-                    modifier = Modifier.fillMaxWidth(),
-                    placeholder = { Text("填写人物详情") },
-                    minLines = 5,
-                    shape = RoundedCornerShape(16.dp)
-                )
-            }
+                item { SectionTitle("人物详情") }
 
-            item { SectionTitle("图片资料") }
+                item {
+                    OutlinedTextField(
+                        value = note,
+                        onValueChange = { note = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        placeholder = { Text("填写人物详情") },
+                        minLines = 5,
+                        shape = RoundedCornerShape(16.dp)
+                    )
+                }
 
-            itemsIndexed(photos) { index, photo ->
-                PhotoEditCard(
-                    photo = photo,
-                    onChange = { photos[index] = photo.copy(caption = it) },
-                    onDelete = { photos.removeAt(index) }
-                )
-            }
+                item { SectionTitle("图片资料") }
 
-            item {
-                OutlinedButton(
-                    onClick = { multiPicker.launch(arrayOf("image/*")) },
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp),
-                    shape = RoundedCornerShape(16.dp)
-                ) {
-                    Text("＋ 添加图片（可多选）")
+                itemsIndexed(photos) { index, photo ->
+                    PhotoEditCard(
+                        photo = photo,
+                        onChange = { photos[index] = photo.copy(caption = it) },
+                        onDelete = { photos.removeAt(index) }
+                    )
+                }
+
+                item {
+                    OutlinedButton(
+                        onClick = { multiPicker.launch(arrayOf("image/*")) },
+                        modifier = Modifier.fillMaxWidth().height(48.dp),
+                        shape = RoundedCornerShape(16.dp)
+                    ) { Text("＋ 添加图片（可多选）") }
                 }
             }
         }
@@ -879,9 +849,7 @@ private fun PhotoEditCard(
         Column(Modifier.padding(10.dp)) {
             PhotoBox(
                 uri = photo.uri,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(220.dp),
+                modifier = Modifier.fillMaxWidth().height(220.dp),
                 shape = RoundedCornerShape(16.dp),
                 contentScale = ContentScale.Fit
             )
@@ -895,10 +863,7 @@ private fun PhotoEditCard(
                 maxLines = 4,
                 shape = RoundedCornerShape(14.dp)
             )
-            TextButton(
-                onClick = onDelete,
-                modifier = Modifier.align(Alignment.End)
-            ) {
+            TextButton(onClick = onDelete, modifier = Modifier.align(Alignment.End)) {
                 Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(18.dp))
                 Spacer(Modifier.width(4.dp))
                 Text("删除这张图片")
@@ -939,9 +904,7 @@ private fun SectionCard(
 @Composable
 private fun TagReadOnlyRow(label: String, value: String) {
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(vertical = 5.dp),
+        modifier = Modifier.fillMaxWidth().padding(vertical = 5.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Text(
@@ -963,30 +926,11 @@ private fun TagReadOnlyRow(label: String, value: String) {
 private fun DetailBottomBar(onBack: () -> Unit, onEdit: () -> Unit) {
     Surface(color = MaterialTheme.colorScheme.surface, shadowElevation = 12.dp) {
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 20.dp, vertical = 12.dp),
+            modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 20.dp, vertical = 12.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            OutlinedButton(
-                onClick = onBack,
-                modifier = Modifier
-                    .weight(1f)
-                    .height(52.dp),
-                shape = RoundedCornerShape(16.dp)
-            ) {
-                Text("返回")
-            }
-            Button(
-                onClick = onEdit,
-                modifier = Modifier
-                    .weight(1f)
-                    .height(52.dp),
-                shape = RoundedCornerShape(16.dp)
-            ) {
-                Text("修改")
-            }
+            OutlinedButton(onClick = onBack, modifier = Modifier.weight(1f).height(52.dp), shape = RoundedCornerShape(16.dp)) { Text("返回") }
+            Button(onClick = onEdit, modifier = Modifier.weight(1f).height(52.dp), shape = RoundedCornerShape(16.dp)) { Text("修改") }
         }
     }
 }
@@ -995,30 +939,11 @@ private fun DetailBottomBar(onBack: () -> Unit, onEdit: () -> Unit) {
 private fun EditBottomBar(onCancel: () -> Unit, onSave: () -> Unit) {
     Surface(color = MaterialTheme.colorScheme.surface, shadowElevation = 12.dp) {
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .navigationBarsPadding()
-                .padding(horizontal = 20.dp, vertical = 12.dp),
+            modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 20.dp, vertical = 12.dp),
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            OutlinedButton(
-                onClick = onCancel,
-                modifier = Modifier
-                    .weight(1f)
-                    .height(52.dp),
-                shape = RoundedCornerShape(16.dp)
-            ) {
-                Text("取消")
-            }
-            Button(
-                onClick = onSave,
-                modifier = Modifier
-                    .weight(1f)
-                    .height(52.dp),
-                shape = RoundedCornerShape(16.dp)
-            ) {
-                Text("保存")
-            }
+            OutlinedButton(onClick = onCancel, modifier = Modifier.weight(1f).height(52.dp), shape = RoundedCornerShape(16.dp)) { Text("取消") }
+            Button(onClick = onSave, modifier = Modifier.weight(1f).height(52.dp), shape = RoundedCornerShape(16.dp)) { Text("保存") }
         }
     }
 }
