@@ -226,95 +226,123 @@ class MainActivity : ComponentActivity() {
 
     private fun showList(query: String = "") {
         base()
+
+        // 搜索框固定在列表上方，不参与下方客户列表的滚动。
         val search = EditText(this).apply {
-            hint = "搜索"
-            textSize = 18f
+            hint = "搜索客户"
+            textSize = 17f
             gravity = Gravity.CENTER_VERTICAL
             setSingleLine(true)
             setText(query)
-            // 使用不透明白色背景，避免搜索框后方内容透出造成遮挡感。
             rounded(this, 18, 1)
             setPadding(dp(16), dp(8), dp(16), dp(8))
             backgroundTintList = null
-            elevation = 0f
+            elevation = dp(1).toFloat()
         }
-        root.addView(search, LinearLayout.LayoutParams(-1, dp(56)))
+        root.addView(search, LinearLayout.LayoutParams(-1, dp(54)).apply {
+            bottomMargin = dp(12)
+        })
 
-        // 搜索框与客户列表之间留出明确间距，避免视觉上挤压或重叠。
-        val searchGap = View(this)
-        root.addView(searchGap, LinearLayout.LayoutParams(-1, dp(12)))
-
+        // 内容区只包含可滚动客户列表和悬浮添加按钮，不再保留底部透明占位方块。
+        val content = FrameLayout(this).apply {
+            clipChildren = false
+            clipToPadding = false
+        }
         val scroll = ScrollView(this).apply {
             clipToPadding = false
             clipChildren = false
-            setPadding(0, dp(2), 0, dp(4))
+            setPadding(0, dp(2), 0, dp(10))
             overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
         }
-        val grid = GridLayout(this).apply { columnCount = 2; useDefaultMargins = false }
-        db.all().filter { it.name.contains(query, true) }.forEach { item ->
-            val card = LinearLayout(this).apply {
-                orientation = LinearLayout.VERTICAL
-                gravity = Gravity.CENTER
-                setPadding(dp(8), dp(8), dp(8), dp(8))
-                rounded(this, 22, 1)
-                elevation = dp(3).toFloat()
-                isClickable = true
-                isFocusable = true
-                setOnClickListener { showDetail(item, false) }
-                setOnLongClickListener {
-                    android.app.AlertDialog.Builder(this@MainActivity)
-                        .setTitle("删除客户")
-                        .setMessage("确定删除“${item.name}”及其关联的图片资料吗？此操作无法撤销。")
-                        .setNegativeButton("取消", null)
-                        .setPositiveButton("删除") { _, _ ->
-                            db.delete(item.id)
-                            Toast.makeText(this@MainActivity, "已删除 ${item.name}", Toast.LENGTH_SHORT).show()
-                            showList(search.text.toString())
-                        }
-                        .show()
-                    true
-                }
-                setOnTouchListener { view, event ->
-                    when (event.action) {
-                        android.view.MotionEvent.ACTION_DOWN ->
-                            view.animate().scaleX(0.985f).scaleY(0.985f).setDuration(80).start()
-                        android.view.MotionEvent.ACTION_UP,
-                        android.view.MotionEvent.ACTION_CANCEL ->
-                            view.animate().scaleX(1f).scaleY(1f).setDuration(120).start()
-                    }
-                    false
-                }
-            }
-            val photoFrame = FrameLayout(this).apply {
-                rounded(this, 17, 2)
-                setPadding(dp(3), dp(3), dp(3), dp(3))
-                clipToOutline = true
-            }
-            val photo = ImageView(this).apply {
-                scaleType = ImageView.ScaleType.CENTER_CROP
-                setBackgroundColor(0xFFF5F5F5.toInt())
-                try { if (item.photo.isNotBlank()) setImageURI(Uri.parse(item.photo)) } catch (_: Exception) {}
-                rounded(this, 10, 0)
-                clipToOutline = true
-            }
-            photoFrame.addView(photo, FrameLayout.LayoutParams(-1, -1))
-            card.addView(photoFrame, LinearLayout.LayoutParams(-1, dp(142)))
-            card.addView(text(item.name, 20f).apply { setPadding(0, dp(7), 0, dp(2)) }, LinearLayout.LayoutParams(-1, dp(42)))
-            val lp = GridLayout.LayoutParams().apply {
-                width = 0
-                height = dp(206)
-                columnSpec = GridLayout.spec(GridLayout.UNDEFINED, 1f)
-                setMargins(dp(3), dp(3), dp(9), dp(12))
-            }
-            grid.addView(card, lp)
+        val grid = GridLayout(this).apply {
+            columnCount = 2
+            useDefaultMargins = false
         }
         scroll.addView(grid)
-        root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
+        content.addView(scroll, FrameLayout.LayoutParams(-1, -1))
 
-        val footer = FrameLayout(this)
+        fun renderCustomers(filter: String) {
+            grid.removeAllViews()
+            db.all().filter { it.name.contains(filter, true) }.forEach { item ->
+                val card = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    gravity = Gravity.CENTER
+                    setPadding(dp(8), dp(8), dp(8), dp(8))
+                    rounded(this, 22, 1)
+                    elevation = dp(3).toFloat()
+                    isClickable = true
+                    isFocusable = true
+                    setOnClickListener { showDetail(item, false) }
+                    setOnLongClickListener {
+                        android.app.AlertDialog.Builder(this@MainActivity)
+                            .setTitle("删除客户")
+                            .setMessage("确定删除“${item.name}”及其关联的图片资料吗？此操作无法撤销。")
+                            .setNegativeButton("取消", null)
+                            .setPositiveButton("删除") { _, _ ->
+                                db.delete(item.id)
+                                Toast.makeText(this@MainActivity, "已删除 ${item.name}", Toast.LENGTH_SHORT).show()
+                                renderCustomers(search.text.toString())
+                            }
+                            .show()
+                        true
+                    }
+                    setOnTouchListener { view, event ->
+                        when (event.action) {
+                            android.view.MotionEvent.ACTION_DOWN ->
+                                view.animate().scaleX(0.985f).scaleY(0.985f).setDuration(80).start()
+                            android.view.MotionEvent.ACTION_UP,
+                            android.view.MotionEvent.ACTION_CANCEL ->
+                                view.animate().scaleX(1f).scaleY(1f).setDuration(120).start()
+                        }
+                        false
+                    }
+                }
+
+                // 照片使用单层圆角边框，边缘清晰，不再出现双重描边或白色夹层。
+                val photoFrame = FrameLayout(this).apply {
+                    background = GradientDrawable().apply {
+                        setColor(0xFFF0F3F8.toInt())
+                        cornerRadius = dp(16).toFloat()
+                        setStroke(dp(1), 0xFFDCE3EE.toInt())
+                    }
+                    setPadding(dp(3), dp(3), dp(3), dp(3))
+                    clipToOutline = true
+                }
+                val photo = ImageView(this).apply {
+                    scaleType = ImageView.ScaleType.CENTER_CROP
+                    setBackgroundColor(0xFFF3F5F9.toInt())
+                    try {
+                        if (item.photo.isNotBlank()) setImageURI(Uri.parse(item.photo))
+                    } catch (_: Exception) {}
+                    background = GradientDrawable().apply {
+                        setColor(0xFFF3F5F9.toInt())
+                        cornerRadius = dp(13).toFloat()
+                    }
+                    clipToOutline = true
+                }
+                photoFrame.addView(photo, FrameLayout.LayoutParams(-1, -1))
+                card.addView(photoFrame, LinearLayout.LayoutParams(-1, dp(142)))
+                card.addView(text(item.name, 20f).apply {
+                    setPadding(dp(2), dp(7), dp(2), dp(2))
+                    maxLines = 1
+                    ellipsize = android.text.TextUtils.TruncateAt.END
+                }, LinearLayout.LayoutParams(-1, dp(42)))
+
+                val lp = GridLayout.LayoutParams().apply {
+                    width = 0
+                    height = dp(206)
+                    columnSpec = GridLayout.spec(GridLayout.UNDEFINED, 1f)
+                    setMargins(dp(3), dp(3), dp(9), dp(12))
+                }
+                grid.addView(card, lp)
+            }
+        }
+
+        renderCustomers(query)
+
         val add = TextView(this).apply {
             text = "+"
-            textSize = 40f
+            textSize = 39f
             gravity = Gravity.CENTER
             setTextColor(Color.WHITE)
             background = GradientDrawable(
@@ -324,8 +352,7 @@ class MainActivity : ComponentActivity() {
                 shape = GradientDrawable.OVAL
                 setStroke(dp(1), 0xFF6F91FF.toInt())
             }
-            // 柔和、稳定的系统投影；背景保持不透明，避免阴影边缘出现色块。
-            elevation = dp(9).toFloat()
+            elevation = dp(7).toFloat()
             translationZ = dp(2).toFloat()
             stateListAnimator = null
             isClickable = true
@@ -342,20 +369,18 @@ class MainActivity : ComponentActivity() {
                 }.start()
             }
         }
-        footer.addView(add, FrameLayout.LayoutParams(dp(66), dp(66), Gravity.END or Gravity.CENTER_VERTICAL))
-        footer.clipChildren = false
-        footer.clipToPadding = false
-        root.clipChildren = false
-        root.clipToPadding = false
-        root.addView(footer, LinearLayout.LayoutParams(-1, dp(76)))
+        content.addView(add, FrameLayout.LayoutParams(dp(62), dp(62), Gravity.END or Gravity.BOTTOM).apply {
+            marginEnd = dp(8)
+            bottomMargin = dp(14)
+        })
+        root.addView(content, LinearLayout.LayoutParams(-1, 0, 1f))
 
+        // 仅更新网格内容，搜索框本身不重建，焦点和输入光标会保持稳定。
         search.addTextChangedListener(object : android.text.TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {
-                // 过滤时重建列表；保留搜索内容。
-                val value = s?.toString().orEmpty()
-                search.removeTextChangedListener(this)
-                showList(value)
+                renderCustomers(s?.toString().orEmpty())
+                scroll.scrollTo(0, 0)
             }
             override fun afterTextChanged(s: android.text.Editable?) {}
         })
