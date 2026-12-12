@@ -270,10 +270,10 @@ val photo = ImageView(this).apply {
     setBackgroundColor(0xFFF5F5F5.toInt())
 
     try {
-        if (item.photo.isNotBlank()) {
-            setImageURI(Uri.parse(item.photo))
-        }
-    } catch (_: Exception) {}
+    if (selectedPhoto.isNotBlank()) {
+        setImageURI(Uri.parse(selectedPhoto))
+    }
+} catch (_: Exception) {}
 
     rounded(this, 10, 0)
     clipToOutline = true
