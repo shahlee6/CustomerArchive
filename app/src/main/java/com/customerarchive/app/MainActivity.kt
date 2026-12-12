@@ -166,7 +166,8 @@ class MainActivity : ComponentActivity() {
     private fun base(): LinearLayout {
         root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(Color.WHITE)
+            setBackgroundColor(0xFFF4F6FA.toInt())
+            clipToPadding = false
         }
         ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
@@ -188,26 +189,52 @@ class MainActivity : ComponentActivity() {
         view.background = GradientDrawable().apply {
             setColor(Color.WHITE)
             cornerRadius = dp(radius).toFloat()
-            setStroke(dp(stroke), 0xFF222222.toInt())
+            setStroke(dp(stroke.coerceAtLeast(1)), 0xFFE2E7EF.toInt())
         }
     }
 
-    private fun addButton(label: String, onClick: () -> Unit): TextView = text(label, 20f).apply {
-        rounded(this, 28, 2)
-        setPadding(dp(12), dp(8), dp(12), dp(8))
-        setOnClickListener { onClick() }
+    private fun addButton(label: String, onClick: () -> Unit): TextView = text(label, 17f).apply {
+        val isPrimary = label == "保存" || label == "修改" || label.startsWith("＋ 添加")
+        background = GradientDrawable().apply {
+            setColor(if (isPrimary) 0xFF315EFB.toInt() else Color.WHITE)
+            cornerRadius = dp(16).toFloat()
+            setStroke(dp(1), if (isPrimary) 0xFF315EFB.toInt() else 0xFFE0E5ED.toInt())
+        }
+        setTextColor(if (isPrimary) Color.WHITE else 0xFF263247.toInt())
+        setPadding(dp(14), dp(9), dp(14), dp(9))
+        elevation = dp(2).toFloat()
+        isClickable = true
+        isFocusable = true
+        setOnClickListener {
+            animate().scaleX(0.97f).scaleY(0.97f).setDuration(65).withEndAction {
+                animate().scaleX(1f).scaleY(1f).setDuration(100).start()
+                onClick()
+            }.start()
+        }
+    }
+
+    private fun showPage(view: View) {
+        setContentView(view)
+        view.alpha = 0f
+        view.translationY = dp(10).toFloat()
+        view.animate()
+            .alpha(1f)
+            .translationY(0f)
+            .setDuration(210)
+            .start()
     }
 
     private fun showList(query: String = "") {
         base()
         val search = EditText(this).apply {
             hint = "搜索"
-            textSize = 21f
-            gravity = Gravity.CENTER
+            textSize = 18f
+            gravity = Gravity.CENTER_VERTICAL
             setSingleLine(true)
             setText(query)
-            rounded(this, 40, 2)
-            setPadding(dp(12), dp(8), dp(12), dp(8))
+            rounded(this, 18, 1)
+            setPadding(dp(16), dp(8), dp(16), dp(8))
+            backgroundTintList = android.content.res.ColorStateList.valueOf(0xFFE5EAF2.toInt())
         }
         root.addView(search, LinearLayout.LayoutParams(-1, dp(58)))
 
@@ -217,9 +244,22 @@ class MainActivity : ComponentActivity() {
             val card = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER
-                setPadding(dp(9), dp(9), dp(9), dp(9))
-                rounded(this, 24, 2)
+                setPadding(dp(8), dp(8), dp(8), dp(8))
+                rounded(this, 22, 1)
+                elevation = dp(3).toFloat()
+                isClickable = true
+                isFocusable = true
                 setOnClickListener { showDetail(item, false) }
+                setOnTouchListener { view, event ->
+                    when (event.action) {
+                        android.view.MotionEvent.ACTION_DOWN ->
+                            view.animate().scaleX(0.985f).scaleY(0.985f).setDuration(80).start()
+                        android.view.MotionEvent.ACTION_UP,
+                        android.view.MotionEvent.ACTION_CANCEL ->
+                            view.animate().scaleX(1f).scaleY(1f).setDuration(120).start()
+                    }
+                    false
+                }
             }
             val photoFrame = FrameLayout(this).apply {
                 rounded(this, 17, 2)
@@ -250,15 +290,20 @@ class MainActivity : ComponentActivity() {
         val footer = FrameLayout(this)
         val add = TextView(this).apply {
             text = "+"
-            textSize = 42f
+            textSize = 40f
             gravity = Gravity.CENTER
-            setTextColor(Color.BLACK)
+            setTextColor(Color.WHITE)
             background = GradientDrawable().apply {
                 shape = GradientDrawable.OVAL
-                setColor(Color.WHITE)
-                setStroke(dp(2), 0xFF222222.toInt())
+                setColor(0xFF315EFB.toInt())
             }
-            setOnClickListener { showDetail(null, true) }
+            elevation = dp(6).toFloat()
+            setOnClickListener {
+                animate().scaleX(0.9f).scaleY(0.9f).setDuration(70).withEndAction {
+                    animate().scaleX(1f).scaleY(1f).setDuration(110).start()
+                    showDetail(null, true)
+                }.start()
+            }
         }
         footer.addView(add, FrameLayout.LayoutParams(dp(66), dp(66), Gravity.END or Gravity.CENTER_VERTICAL))
         root.addView(footer, LinearLayout.LayoutParams(-1, dp(76)))
@@ -273,7 +318,7 @@ class MainActivity : ComponentActivity() {
             }
             override fun afterTextChanged(s: android.text.Editable?) {}
         })
-        setContentView(root)
+        showPage(root)
     }
 
     private fun showDetail(item: Customer?, editing: Boolean) {
@@ -286,8 +331,14 @@ class MainActivity : ComponentActivity() {
         photoListContainer = null
         base()
 
-        val scroll = ScrollView(this)
-        val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val scroll = ScrollView(this).apply {
+            clipToPadding = false
+            overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
+        }
+        val body = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(4), 0, dp(14))
+        }
 
         val photoFrame = FrameLayout(this).apply {
             rounded(this, 13, 2)
@@ -343,8 +394,9 @@ class MainActivity : ComponentActivity() {
                 setSingleLine(false)
                 isVerticalScrollBarEnabled = false
                 setText(item?.note ?: "")
-                rounded(this, 12, 2)
-                setPadding(dp(12), dp(12), dp(12), dp(12))
+                rounded(this, 14, 1)
+                setPadding(dp(14), dp(14), dp(14), dp(14))
+                backgroundTintList = android.content.res.ColorStateList.valueOf(0xFFF8FAFD.toInt())
             }
             body.addView(noteInput, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(14) })
 
@@ -427,7 +479,7 @@ class MainActivity : ComponentActivity() {
                 FrameLayout.LayoutParams(dp(108), dp(52), Gravity.END or Gravity.CENTER_VERTICAL))
             root.addView(footer, LinearLayout.LayoutParams(-1, dp(60)))
         }
-        setContentView(root)
+        showPage(root)
     }
 
     private fun sectionTitle(title: String): TextView = text(title, 19f, true).apply {
@@ -443,7 +495,8 @@ class MainActivity : ComponentActivity() {
             val card = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 setPadding(dp(8), dp(8), dp(8), dp(8))
-                rounded(this, 12, 1)
+                rounded(this, 14, 1)
+                elevation = dp(2).toFloat()
             }
             val image = ImageView(this).apply {
                 scaleType = ImageView.ScaleType.FIT_CENTER
@@ -493,7 +546,8 @@ class MainActivity : ComponentActivity() {
             val card = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 setPadding(dp(8), dp(8), dp(8), dp(8))
-                rounded(this, 12, 1)
+                rounded(this, 14, 1)
+                elevation = dp(2).toFloat()
             }
             val image = ImageView(this).apply {
                 scaleType = ImageView.ScaleType.FIT_CENTER
