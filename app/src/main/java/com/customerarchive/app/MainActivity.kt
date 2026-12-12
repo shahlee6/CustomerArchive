@@ -163,10 +163,33 @@ class MainActivity : ComponentActivity() {
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
+    // 降低惯性速度，让列表停止得更柔和，形成更明显的阻尼感。
+    private inner class DampedScrollView(context: Context) : ScrollView(context) {
+        override fun fling(velocityY: Int) {
+            super.fling((velocityY * 0.62f).toInt())
+        }
+    }
+
+    private fun showDetailPage(view: View) {
+        setContentView(view)
+        view.alpha = 0f
+        view.translationX = dp(30).toFloat()
+        view.scaleX = 0.985f
+        view.scaleY = 0.985f
+        view.animate()
+            .alpha(1f)
+            .translationX(0f)
+            .scaleX(1f)
+            .scaleY(1f)
+            .setDuration(280)
+            .setInterpolator(android.view.animation.DecelerateInterpolator(1.7f))
+            .start()
+    }
+
     private fun base(): LinearLayout {
         root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setBackgroundColor(0xFFF4F6FA.toInt())
+            setBackgroundColor(0xFFECE9E3.toInt())
             clipToPadding = false
         }
         ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
@@ -187,20 +210,20 @@ class MainActivity : ComponentActivity() {
 
     private fun rounded(view: View, radius: Int = 18, stroke: Int = 2) {
         view.background = GradientDrawable().apply {
-            setColor(Color.WHITE)
+            setColor(0xFFF8F6F1.toInt())
             cornerRadius = dp(radius).toFloat()
-            setStroke(dp(stroke.coerceAtLeast(1)), 0xFFE2E7EF.toInt())
+            setStroke(dp(stroke.coerceAtLeast(1)), 0xFFD8D2C8.toInt())
         }
     }
 
     private fun addButton(label: String, onClick: () -> Unit): TextView = text(label, 17f).apply {
         val isPrimary = label == "保存" || label == "修改" || label.startsWith("＋ 添加")
         background = GradientDrawable().apply {
-            setColor(if (isPrimary) 0xFF315EFB.toInt() else Color.WHITE)
+            setColor(if (isPrimary) 0xFF746B60.toInt() else Color.WHITE)
             cornerRadius = dp(16).toFloat()
-            setStroke(dp(1), if (isPrimary) 0xFF315EFB.toInt() else 0xFFE0E5ED.toInt())
+            setStroke(dp(1), if (isPrimary) 0xFF746B60.toInt() else 0xFFD8D2C8.toInt())
         }
-        setTextColor(if (isPrimary) Color.WHITE else 0xFF263247.toInt())
+        setTextColor(if (isPrimary) Color.WHITE else 0xFF39352F.toInt())
         setPadding(dp(14), dp(9), dp(14), dp(9))
         elevation = dp(2).toFloat()
         isClickable = true
@@ -227,32 +250,18 @@ class MainActivity : ComponentActivity() {
     private fun showList(query: String = "") {
         base()
 
-        // 搜索框固定在列表上方，不参与下方客户列表的滚动。
-        val search = EditText(this).apply {
-            hint = "搜索客户"
-            textSize = 17f
-            gravity = Gravity.CENTER_VERTICAL
-            setSingleLine(true)
-            setText(query)
-            rounded(this, 18, 1)
-            setPadding(dp(16), dp(8), dp(16), dp(8))
-            backgroundTintList = null
-            elevation = dp(1).toFloat()
-        }
-        root.addView(search, LinearLayout.LayoutParams(-1, dp(54)).apply {
-            bottomMargin = dp(12)
-        })
-
-        // 内容区只包含可滚动客户列表和悬浮添加按钮，不再保留底部透明占位方块。
+        // 搜索栏悬浮在列表上方；列表从搜索栏下方开始滚动。
         val content = FrameLayout(this).apply {
             clipChildren = false
             clipToPadding = false
         }
-        val scroll = ScrollView(this).apply {
+        val scroll = DampedScrollView(this).apply {
             clipToPadding = false
             clipChildren = false
-            setPadding(0, dp(2), 0, dp(10))
-            overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
+            setPadding(0, dp(76), 0, dp(96))
+            overScrollMode = View.OVER_SCROLL_ALWAYS
+            isVerticalScrollBarEnabled = false
+            smoothScrollingEnabled = true
         }
         val grid = GridLayout(this).apply {
             columnCount = 2
@@ -261,6 +270,24 @@ class MainActivity : ComponentActivity() {
         scroll.addView(grid)
         content.addView(scroll, FrameLayout.LayoutParams(-1, -1))
 
+        val search = EditText(this).apply {
+            hint = "搜索客户"
+            textSize = 16f
+            gravity = Gravity.CENTER_VERTICAL
+            setSingleLine(true)
+            setText(query)
+            rounded(this, 22, 1)
+            setPadding(dp(18), dp(8), dp(18), dp(8))
+            backgroundTintList = null
+            elevation = dp(8).toFloat()
+            translationZ = dp(3).toFloat()
+        }
+        content.addView(search, FrameLayout.LayoutParams(-1, dp(54), Gravity.TOP).apply {
+            leftMargin = dp(2)
+            rightMargin = dp(2)
+            topMargin = dp(8)
+        })
+
         fun renderCustomers(filter: String) {
             grid.removeAllViews()
             db.all().filter { it.name.contains(filter, true) }.forEach { item ->
@@ -268,11 +295,30 @@ class MainActivity : ComponentActivity() {
                     orientation = LinearLayout.VERTICAL
                     gravity = Gravity.CENTER
                     setPadding(dp(8), dp(8), dp(8), dp(8))
-                    rounded(this, 22, 1)
-                    elevation = dp(3).toFloat()
+                    background = GradientDrawable(
+                        GradientDrawable.Orientation.TOP_BOTTOM,
+                        intArrayOf(0xFFFAF8F3.toInt(), 0xFFF0EDE6.toInt())
+                    ).apply {
+                        cornerRadius = dp(22).toFloat()
+                        setStroke(dp(1), 0xFFD9D3C9.toInt())
+                    }
+                    elevation = dp(5).toFloat()
+                    translationZ = dp(1).toFloat()
+                    foreground = android.graphics.drawable.RippleDrawable(
+                        android.content.res.ColorStateList.valueOf(0x228A8174),
+                        null,
+                        GradientDrawable().apply {
+                            setColor(Color.WHITE)
+                            cornerRadius = dp(22).toFloat()
+                        }
+                    )
                     isClickable = true
                     isFocusable = true
-                    setOnClickListener { showDetail(item, false) }
+                    setOnClickListener {
+                        animate().scaleX(0.975f).scaleY(0.975f).setDuration(75).withEndAction {
+                            showDetail(item, false)
+                        }.start()
+                    }
                     setOnLongClickListener {
                         android.app.AlertDialog.Builder(this@MainActivity)
                             .setTitle("删除客户")
@@ -301,21 +347,21 @@ class MainActivity : ComponentActivity() {
                 // 照片使用单层圆角边框，边缘清晰，不再出现双重描边或白色夹层。
                 val photoFrame = FrameLayout(this).apply {
                     background = GradientDrawable().apply {
-                        setColor(0xFFF0F3F8.toInt())
+                        setColor(0xFFE8E3DA.toInt())
                         cornerRadius = dp(16).toFloat()
-                        setStroke(dp(1), 0xFFDCE3EE.toInt())
+                        setStroke(dp(1), 0xFFD2CBC0.toInt())
                     }
                     setPadding(dp(3), dp(3), dp(3), dp(3))
                     clipToOutline = true
                 }
                 val photo = ImageView(this).apply {
                     scaleType = ImageView.ScaleType.CENTER_CROP
-                    setBackgroundColor(0xFFF3F5F9.toInt())
+                    setBackgroundColor(0xFFE8E4DC.toInt())
                     try {
                         if (item.photo.isNotBlank()) setImageURI(Uri.parse(item.photo))
                     } catch (_: Exception) {}
                     background = GradientDrawable().apply {
-                        setColor(0xFFF3F5F9.toInt())
+                        setColor(0xFFE8E4DC.toInt())
                         cornerRadius = dp(13).toFloat()
                     }
                     clipToOutline = true
@@ -347,10 +393,10 @@ class MainActivity : ComponentActivity() {
             setTextColor(Color.WHITE)
             background = GradientDrawable(
                 GradientDrawable.Orientation.TOP_BOTTOM,
-                intArrayOf(0xFF4775FF.toInt(), 0xFF2854E8.toInt())
+                intArrayOf(0xFF918779.toInt(), 0xFF6F665B.toInt())
             ).apply {
                 shape = GradientDrawable.OVAL
-                setStroke(dp(1), 0xFF6F91FF.toInt())
+                setStroke(dp(1), 0xFFB0A698.toInt())
             }
             elevation = dp(7).toFloat()
             translationZ = dp(2).toFloat()
@@ -413,7 +459,7 @@ class MainActivity : ComponentActivity() {
         }
         val mainPhoto = ImageView(this).apply {
             scaleType = ImageView.ScaleType.CENTER_CROP
-            setBackgroundColor(0xFFF5F5F5.toInt())
+            setBackgroundColor(0xFFE8E4DC.toInt())
             try { if (selectedPhoto.isNotBlank()) setImageURI(Uri.parse(selectedPhoto)) } catch (_: Exception) {}
             rounded(this, 10, 0)
             clipToOutline = true
@@ -462,7 +508,7 @@ class MainActivity : ComponentActivity() {
                 setText(item?.note ?: "")
                 rounded(this, 14, 1)
                 setPadding(dp(14), dp(14), dp(14), dp(14))
-                backgroundTintList = android.content.res.ColorStateList.valueOf(0xFFF8FAFD.toInt())
+                backgroundTintList = android.content.res.ColorStateList.valueOf(0xFFF3F0E9.toInt())
             }
             body.addView(noteInput, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(14) })
 
@@ -545,7 +591,7 @@ class MainActivity : ComponentActivity() {
                 FrameLayout.LayoutParams(dp(108), dp(52), Gravity.END or Gravity.CENTER_VERTICAL))
             root.addView(footer, LinearLayout.LayoutParams(-1, dp(60)))
         }
-        showPage(root)
+        showDetailPage(root)
     }
 
     private fun sectionTitle(title: String): TextView = text(title, 19f, true).apply {
@@ -567,7 +613,7 @@ class MainActivity : ComponentActivity() {
             val image = ImageView(this).apply {
                 scaleType = ImageView.ScaleType.FIT_CENTER
                 adjustViewBounds = true
-                setBackgroundColor(0xFFF7F7F7.toInt())
+                setBackgroundColor(0xFFF3F0E9.toInt())
                 try { setImageURI(Uri.parse(photo.uri)) } catch (_: Exception) {}
             }
             card.addView(image, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dp(6) })
@@ -618,7 +664,7 @@ class MainActivity : ComponentActivity() {
             val image = ImageView(this).apply {
                 scaleType = ImageView.ScaleType.FIT_CENTER
                 adjustViewBounds = true
-                setBackgroundColor(0xFFF7F7F7.toInt())
+                setBackgroundColor(0xFFF3F0E9.toInt())
                 try { setImageURI(Uri.parse(photo.uri)) } catch (_: Exception) {}
             }
             card.addView(image, LinearLayout.LayoutParams(-1, -2))
