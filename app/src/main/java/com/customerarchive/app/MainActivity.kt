@@ -185,20 +185,48 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun showDetailPage(view: View) {
+    private fun showDetailPage(view: View, originView: View? = null) {
+        // 在切换内容前记录被点击卡片的位置，供展开动画使用。
+        val origin = IntArray(2)
+        val originWidth = originView?.width ?: 0
+        val originHeight = originView?.height ?: 0
+        val hasOrigin = originView != null
+        if (originView != null) originView.getLocationOnScreen(origin)
+
         setContentView(view)
-        view.alpha = 0f
-        view.translationX = dp(30).toFloat()
-        view.scaleX = 0.985f
-        view.scaleY = 0.985f
-        view.animate()
-            .alpha(1f)
-            .translationX(0f)
-            .scaleX(1f)
-            .scaleY(1f)
-            .setDuration(280)
-            .setInterpolator(android.view.animation.DecelerateInterpolator(1.7f))
-            .start()
+        view.post {
+            if (hasOrigin && view.width > 0 && view.height > 0) {
+                val screen = IntArray(2)
+                view.getLocationOnScreen(screen)
+                val centerX = (origin[0] + (originWidth / 2) - screen[0]).coerceIn(0, view.width)
+                val centerY = (origin[1] + (originHeight / 2) - screen[1]).coerceIn(0, view.height)
+                val farX = maxOf(centerX, view.width - centerX).toFloat()
+                val farY = maxOf(centerY, view.height - centerY).toFloat()
+                val endRadius = kotlin.math.hypot(farX.toDouble(), farY.toDouble()).toFloat()
+                view.alpha = 1f
+                view.scaleX = 1f
+                view.scaleY = 1f
+                val reveal = android.view.ViewAnimationUtils.createCircularReveal(
+                    view, centerX, centerY, dp(28).toFloat(), endRadius
+                )
+                reveal.duration = 420L
+                reveal.interpolator = android.view.animation.DecelerateInterpolator(1.6f)
+                reveal.start()
+            } else {
+                view.alpha = 0f
+                view.translationY = dp(14).toFloat()
+                view.scaleX = 0.985f
+                view.scaleY = 0.985f
+                view.animate()
+                    .alpha(1f)
+                    .translationY(0f)
+                    .scaleX(1f)
+                    .scaleY(1f)
+                    .setDuration(300)
+                    .setInterpolator(android.view.animation.DecelerateInterpolator(1.5f))
+                    .start()
+            }
+        }
     }
 
     private fun base(): LinearLayout {
@@ -276,7 +304,8 @@ class MainActivity : ComponentActivity() {
             clipToPadding = false
             clipChildren = false
             setPadding(0, dp(76), 0, dp(96))
-            overScrollMode = View.OVER_SCROLL_ALWAYS
+            // Android 15 默认的边缘拉伸会在顶部/底部产生大块遮挡感，这里关闭过滚动效果。
+            overScrollMode = View.OVER_SCROLL_NEVER
             isVerticalScrollBarEnabled = false
         }
         val grid = GridLayout(this).apply {
@@ -345,8 +374,9 @@ class MainActivity : ComponentActivity() {
                     isClickable = true
                     isFocusable = true
                     setOnClickListener {
+                        val clickedCard = this
                         animate().scaleX(0.975f).scaleY(0.975f).setDuration(75).withEndAction {
-                            showDetail(item, false)
+                            showDetail(item, false, clickedCard)
                         }.start()
                     }
                     setOnLongClickListener {
@@ -475,7 +505,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun showDetail(item: Customer?, editing: Boolean) {
+    private fun showDetail(item: Customer?, editing: Boolean, originView: View? = null) {
         isDetailPage = true
         editingId = item?.id ?: 0L
         selectedPhoto = item?.photo ?: ""
@@ -511,7 +541,8 @@ class MainActivity : ComponentActivity() {
         }.apply {
             clipToPadding = false
             clipChildren = false
-            overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
+            // 关闭 Android 15 的顶部/底部拉伸回弹，避免边缘出现遮挡块。
+            overScrollMode = View.OVER_SCROLL_NEVER
         }
         val body = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -657,7 +688,7 @@ class MainActivity : ComponentActivity() {
                 FrameLayout.LayoutParams(dp(108), dp(52), Gravity.END or Gravity.CENTER_VERTICAL))
             root.addView(footer, LinearLayout.LayoutParams(-1, dp(60)))
         }
-        showDetailPage(root)
+        showDetailPage(root, if (!editing) originView else null)
     }
 
     private fun sectionTitle(title: String): TextView = text(title, 19f, true).apply {
