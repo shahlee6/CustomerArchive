@@ -1,8 +1,7 @@
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
-    // 如果 Kotlin 版本 >= 2.0，使用下面这行替代上面的 kotlin.android
-    // id("org.jetbrains.kotlin.plugin.compose") version "2.0.0"
+    id("org.jetbrains.kotlin.plugin.compose")
 }
 
 android {
@@ -29,19 +28,13 @@ android {
     buildFeatures {
         compose = true
     }
-
-    // 如果 Kotlin 版本 < 2.0，保留这个 composeOptions 块
-    // 如果 Kotlin 版本 >= 2.0 并使用 Compose Compiler Gradle 插件，则删除此块
-    composeOptions {
-        kotlinCompilerExtensionVersion = "1.5.14"
-    }
 }
 
 dependencies {
     implementation("androidx.activity:activity-ktx:1.9.3")
     implementation("androidx.activity:activity-compose:1.9.2")
 
-    implementation(platform("androidx.compose:compose-bom:2024.09.03"))
+    implementation(platform("androidx.compose:compose-bom:2024.12.01"))
     implementation("androidx.compose.ui:ui")
     implementation("androidx.compose.ui:ui-tooling-preview")
     implementation("androidx.compose.material3:material3")
