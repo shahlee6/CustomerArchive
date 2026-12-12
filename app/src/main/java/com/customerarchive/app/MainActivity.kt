@@ -261,7 +261,6 @@ class MainActivity : ComponentActivity() {
             setPadding(0, dp(76), 0, dp(96))
             overScrollMode = View.OVER_SCROLL_ALWAYS
             isVerticalScrollBarEnabled = false
-            smoothScrollingEnabled = true
         }
         val grid = GridLayout(this).apply {
             columnCount = 2
