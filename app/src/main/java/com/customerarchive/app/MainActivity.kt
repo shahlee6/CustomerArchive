@@ -275,6 +275,7 @@ class MainActivity : ComponentActivity() {
     }
 
     
+
 private fun addTagRow(parent: LinearLayout, label: String, value: String, editable: Boolean) {
     val row = LinearLayout(this).apply {
         orientation = LinearLayout.HORIZONTAL
@@ -303,8 +304,8 @@ private fun addTagRow(parent: LinearLayout, label: String, value: String, editab
             rounded(this, 3, 2)
         }
 
-        row.addView(l, LinearLayout.LayoutParams(dp(105), dp(48)))
-        row.addView(v, LinearLayout.LayoutParams(0, dp(48), 1f))
+        row.addView(l, LinearLayout.LayoutParams(dp(88), dp(42)))
+        row.addView(v, LinearLayout.LayoutParams(0, dp(42), 1f))
         tagRows.add(l to v)
 
     } else {
@@ -314,7 +315,7 @@ private fun addTagRow(parent: LinearLayout, label: String, value: String, editab
             setTextColor(black)
             gravity = Gravity.CENTER
             includeFontPadding = false
-        }, LinearLayout.LayoutParams(dp(105), dp(48)))
+        }, LinearLayout.LayoutParams(dp(88), dp(42)))
 
         row.addView(TextView(this).apply {
             text = value.ifBlank { "—" }
@@ -323,13 +324,13 @@ private fun addTagRow(parent: LinearLayout, label: String, value: String, editab
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(8), 0, dp(8), 0)
             includeFontPadding = false
-        }, LinearLayout.LayoutParams(0, dp(48), 1f))
+        }, LinearLayout.LayoutParams(0, dp(42), 1f))
     }
 
     parent.addView(
         row,
-        LinearLayout.LayoutParams(-1, dp(54)).apply {
-            bottomMargin = dp(4)
+        LinearLayout.LayoutParams(-1, dp(46)).apply {
+            bottomMargin = dp(1)
         }
     )
 }
