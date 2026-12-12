@@ -296,16 +296,16 @@ photoFrame.addView(
         val tags = item?.tags ?: mutableListOf()
         tags.forEach { addTagRow(body, it.first, it.second) }
         if (tags.isEmpty()) {
-            addTagRow(body, "标签1", "")
-            addTagRow(body, "标签2", "")
-            addTagRow(body, "标签3", "")
+            addTagRow(body, "资料1", "")
+            addTagRow(body, "资料2", "")
+            addTagRow(body, "资料3", "")
         }
-        body.addView(addButton("＋ 添加自定义标签") { addTagRow(body, "新标签", "") }.apply {
+        body.addView(addButton("添加更多资料") { addTagRow(body, "新资料", "") }.apply {
             textSize = 18f; gravity = Gravity.CENTER; setPadding(dp(8), dp(8), dp(8), dp(8))
         }, LinearLayout.LayoutParams(-1, dp(54)).apply { topMargin = dp(10) })
-        body.addView(text("文字说明", 20f).apply { gravity = Gravity.LEFT; setPadding(dp(10), dp(18), 0, dp(6)) })
+        body.addView(text("人物详情", 20f).apply { gravity = Gravity.LEFT; setPadding(dp(10), dp(18), 0, dp(6)) })
         val note = EditText(this).apply {
-            hint = "填写客户备注…"; textSize = 18f; gravity = Gravity.TOP
+            hint = "填写人物详情"; textSize = 18f; gravity = Gravity.TOP
             minLines = 5; setText(item?.note ?: ""); rounded(this, 12, 2)
             setPadding(dp(12), dp(12), dp(12), dp(12))
         }
@@ -323,7 +323,7 @@ photoFrame.addView(
             showList()
         }, LinearLayout.LayoutParams(0, dp(54), 1f))
         if (item != null) actions.addView(addButton("删除") {
-            android.app.AlertDialog.Builder(this).setMessage("确定删除这位客户吗？")
+            android.app.AlertDialog.Builder(this).setMessage("确定删除这个人物吗？")
                 .setNegativeButton("取消", null).setPositiveButton("删除") { _, _ -> db.delete(item.id); showList() }.show()
         }, LinearLayout.LayoutParams(0, dp(54), 1f))
         root.addView(actions, LinearLayout.LayoutParams(-1, dp(58)))
