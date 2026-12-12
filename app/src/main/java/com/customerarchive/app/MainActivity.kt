@@ -191,6 +191,7 @@ class MainActivity : ComponentActivity() {
 
         if (editing) {
             val nameInput = labelledInput("姓名", item?.name ?: "")
+            val nameEdit = nameInput.getChildAt(1) as EditText
             body.addView(nameInput, LinearLayout.LayoutParams(-1, dp(58)).apply { bottomMargin = dp(12) })
             val tags = item?.tags ?: mutableListOf()
             if (tags.isNotEmpty()) tags.forEach { addTagRow(body, it.first, it.second, true) }
@@ -215,7 +216,7 @@ class MainActivity : ComponentActivity() {
             val cancel = addButton("取消") { showDetail(item, false) }
             footer.addView(cancel, FrameLayout.LayoutParams(dp(112), dp(54), Gravity.START or Gravity.CENTER_VERTICAL))
             val save = addButton("保存") {
-                val name = nameInput.text.toString().trim()
+                val name = nameEdit.text.toString().trim()
                 if (name.isBlank()) { Toast.makeText(this@MainActivity, "请填写姓名", Toast.LENGTH_SHORT).show(); return@addButton }
                 val newTags = tagRows.map { it.first.text.toString().trim() to it.second.text.toString().trim() }
                     .filter { it.first.isNotBlank() }
