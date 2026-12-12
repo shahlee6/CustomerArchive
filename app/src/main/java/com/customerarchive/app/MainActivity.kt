@@ -293,7 +293,19 @@ photoFrame.addView(
         bottomMargin = dp(18)
     }
 )
-        body.addView(labelledInput("姓名", item?.name ?: ""))
+        val nameInput = labelledInput("姓名", item?.name ?: "").apply {
+    background = rounded(this@MainActivity, 12, 2)
+    setPadding(dp(14), dp(12), dp(14), dp(12))
+}
+body.addView(
+    nameInput,
+    LinearLayout.LayoutParams(
+        -1,
+        dp(58)
+    ).apply {
+        bottomMargin = dp(12)
+    }
+)
         val tags = item?.tags ?: mutableListOf()
         tags.forEach { addTagRow(body, it.first, it.second) }
         if (tags.isEmpty()) {
