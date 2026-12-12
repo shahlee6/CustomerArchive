@@ -187,9 +187,7 @@ val photo = ImageView(this).apply {
     rounded(this, 10, 0)
     clipToOutline = true
 
-    setOnClickListener {
-        photoPicker.launch(arrayOf("image/*"))
-    }
+    
 }
 
 currentPhoto = photo
@@ -277,6 +275,9 @@ val photo = ImageView(this).apply {
 
     rounded(this, 10, 0)
     clipToOutline = true
+    setOnClickListener {
+    photoPicker.launch(arrayOf("image/*"))
+    }
 }
 
 photoFrame.addView(
