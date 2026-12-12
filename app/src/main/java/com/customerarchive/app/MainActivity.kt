@@ -274,29 +274,62 @@ class MainActivity : ComponentActivity() {
         return row
     }
 
-    private fun addTagRow(parent: LinearLayout, label: String, value: String, editable: Boolean) {
-        val row = LinearLayout(this).apply {
-            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL; setPadding(0, dp(5), 0, dp(5))
-        }
-        if (editable) {
-            val l = EditText(this).apply {
-                setText(label); textSize = 17f; gravity = Gravity.CENTER; setPadding(dp(3), 0, dp(3), 0); rounded(this, 3, 2)
-            }
-            val v = EditText(this).apply {
-                setText(value); textSize = 17f; hint = "填写内容"; setPadding(dp(8), 0, dp(8), 0); rounded(this, 3, 2)
-            }
-            row.addView(l, LinearLayout.LayoutParams(dp(105), dp(58)))
-            row.addView(v, LinearLayout.LayoutParams(0, dp(58), 1f))
-            tagRows.add(l to v)
-        } else {
-            row.addView(TextView(this).apply {
-                text = label; textSize = 17f; setTextColor(black); gravity = Gravity.CENTER
-            }, LinearLayout.LayoutParams(dp(105), dp(58)))
-            row.addView(TextView(this).apply {
-                text = value.ifBlank { "—" }; textSize = 17f; setTextColor(black); gravity = Gravity.CENTER_VERTICAL
-                setPadding(dp(8), 0, dp(8), 0)
-            }, LinearLayout.LayoutParams(0, dp(58), 1f))
-        }
-        parent.addView(row, LinearLayout.LayoutParams(-1, dp(68)))
+    
+private fun addTagRow(parent: LinearLayout, label: String, value: String, editable: Boolean) {
+    val row = LinearLayout(this).apply {
+        orientation = LinearLayout.HORIZONTAL
+        gravity = Gravity.CENTER_VERTICAL
     }
+
+    if (editable) {
+        val l = EditText(this).apply {
+            setText(label)
+            textSize = 17f
+            gravity = Gravity.CENTER
+            setPadding(dp(3), 0, dp(3), 0)
+            minHeight = 0
+            includeFontPadding = false
+            rounded(this, 3, 2)
+        }
+
+        val v = EditText(this).apply {
+            setText(value)
+            textSize = 17f
+            hint = "填写内容"
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(8), 0, dp(8), 0)
+            minHeight = 0
+            includeFontPadding = false
+            rounded(this, 3, 2)
+        }
+
+        row.addView(l, LinearLayout.LayoutParams(dp(105), dp(48)))
+        row.addView(v, LinearLayout.LayoutParams(0, dp(48), 1f))
+        tagRows.add(l to v)
+
+    } else {
+        row.addView(TextView(this).apply {
+            text = label
+            textSize = 17f
+            setTextColor(black)
+            gravity = Gravity.CENTER
+            includeFontPadding = false
+        }, LinearLayout.LayoutParams(dp(105), dp(48)))
+
+        row.addView(TextView(this).apply {
+            text = value.ifBlank { "—" }
+            textSize = 17f
+            setTextColor(black)
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(8), 0, dp(8), 0)
+            includeFontPadding = false
+        }, LinearLayout.LayoutParams(0, dp(48), 1f))
+    }
+
+    parent.addView(
+        row,
+        LinearLayout.LayoutParams(-1, dp(54)).apply {
+            bottomMargin = dp(4)
+        }
+    )
 }
