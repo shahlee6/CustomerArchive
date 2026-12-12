@@ -1,5 +1,10 @@
 package com.customerarchive.app
 
+import android.graphics.drawable.GradientDrawable
+import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.activity.ComponentActivity
 import android.os.Bundle
 import android.content.ContentValues
