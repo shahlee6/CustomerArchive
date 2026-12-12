@@ -55,7 +55,6 @@ import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.view.WindowCompat
@@ -280,53 +279,59 @@ private fun CustomerArchiveApp(db: DbHelper) {
         )
     }
 
-    AnimatedContent(
-        targetState = screen,
+    // 最外层包裹 Surface 统一底色，避免滑动切换时漏白
+    Surface(
         modifier = Modifier.fillMaxSize(),
-        transitionSpec = {
-            if (targetState is Screen.Detail) {
-                (slideInHorizontally(
-                    animationSpec = tween(360, easing = FastOutSlowInEasing)
-                ) { it / 4 } + fadeIn(tween(240))) togetherWith
-                        (slideOutHorizontally(animationSpec = tween(300)) { -it / 6 } + fadeOut(tween(180)))
-            } else {
-                (slideInHorizontally(animationSpec = tween(320)) { -it / 5 } + fadeIn(tween(240))) togetherWith
-                        (slideOutHorizontally(animationSpec = tween(280)) { it / 5 } + fadeOut(tween(180)))
-            }
-        },
-        label = "screen"
-    ) { current ->
-        when (current) {
-            Screen.List -> {
-                val filtered = customers.filter { it.name.contains(query, true) }
-                CustomerListScreen(
-                    customers = filtered,
-                    query = query,
-                    onQueryChange = { query = it },
-                    onAdd = { screen = Screen.Detail(null, true) },
-                    onOpen = { screen = Screen.Detail(it.id, false) },
-                    onLongDelete = { pendingDelete = it }
-                )
-            }
+        color = MaterialTheme.colorScheme.background
+    ) {
+        AnimatedContent(
+            targetState = screen,
+            modifier = Modifier.fillMaxSize(),
+            transitionSpec = {
+                if (targetState is Screen.Detail) {
+                    (slideInHorizontally(
+                        animationSpec = tween(360, easing = FastOutSlowInEasing)
+                    ) { it / 4 } + fadeIn(tween(240))) togetherWith
+                            (slideOutHorizontally(animationSpec = tween(300)) { -it / 6 } + fadeOut(tween(180)))
+                } else {
+                    (slideInHorizontally(animationSpec = tween(320)) { -it / 5 } + fadeIn(tween(240))) togetherWith
+                            (slideOutHorizontally(animationSpec = tween(280)) { it / 5 } + fadeOut(tween(180)))
+                }
+            },
+            label = "screen"
+        ) { current ->
+            when (current) {
+                Screen.List -> {
+                    val filtered = customers.filter { it.name.contains(query, true) }
+                    CustomerListScreen(
+                        customers = filtered,
+                        query = query,
+                        onQueryChange = { query = it },
+                        onAdd = { screen = Screen.Detail(null, true) },
+                        onOpen = { screen = Screen.Detail(it.id, false) },
+                        onLongDelete = { pendingDelete = it }
+                    )
+                }
 
-            is Screen.Detail -> {
-                val customer = current.customerId?.let { id -> customers.find { it.id == id } }
-                DetailScreen(
-                    db = db,
-                    customer = customer,
-                    editing = current.editing,
-                    onBack = { screen = Screen.List },
-                    onEdit = { customer?.let { screen = Screen.Detail(it.id, true) } },
-                    onCancel = {
-                        if (customer != null) screen = Screen.Detail(customer.id, false)
-                        else screen = Screen.List
-                    },
-                    onSaved = {
-                        refresh()
-                        screen = Screen.List
-                        toast("已保存")
-                    }
-                )
+                is Screen.Detail -> {
+                    val customer = current.customerId?.let { id -> customers.find { it.id == id } }
+                    DetailScreen(
+                        db = db,
+                        customer = customer,
+                        editing = current.editing,
+                        onBack = { screen = Screen.List },
+                        onEdit = { customer?.let { screen = Screen.Detail(it.id, true) } },
+                        onCancel = {
+                            if (customer != null) screen = Screen.Detail(customer.id, false)
+                            else screen = Screen.List
+                        },
+                        onSaved = {
+                            refresh()
+                            screen = Screen.List
+                            toast("已保存")
+                        }
+                    )
+                }
             }
         }
     }
@@ -345,9 +350,12 @@ private fun CustomerListScreen(
         modifier = Modifier
             .fillMaxSize()
             .background(Brush.verticalGradient(listOf(WarmBgTop, WarmBg)))
-            .systemBarsPadding()
     ) {
-        Column(Modifier.fillMaxSize()) {
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding() // 这里避开了状态栏
+        ) {
             Text(
                 text = "客户档案",
                 style = MaterialTheme.typography.headlineMedium,
@@ -414,6 +422,7 @@ private fun CustomerListScreen(
             onClick = onAdd,
             modifier = Modifier
                 .align(Alignment.BottomEnd)
+                .navigationBarsPadding() // 这里避开了底部导航栏
                 .padding(22.dp)
                 .size(64.dp),
             shape = CircleShape,
@@ -561,10 +570,13 @@ private fun ReadOnlyDetailScreen(
         }
     ) { padding ->
         LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding),
-            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 24.dp),
+            modifier = Modifier.fillMaxSize(), // 不再强制 padding 限制边界
+            contentPadding = PaddingValues(
+                start = 20.dp,
+                end = 20.dp,
+                top = 16.dp + padding.calculateTopPadding(), // 动态算上状态栏高度
+                bottom = 24.dp + padding.calculateBottomPadding() // 动态算上底栏高度
+            ),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
             item {
@@ -739,10 +751,13 @@ private fun EditCustomerScreen(
         }
     ) { padding ->
         LazyColumn(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(padding),
-            contentPadding = PaddingValues(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 24.dp),
+            modifier = Modifier.fillMaxSize(), // 不再强制 padding 限制边界
+            contentPadding = PaddingValues(
+                start = 20.dp,
+                end = 20.dp,
+                top = 16.dp + padding.calculateTopPadding(), // 动态算上状态栏高度
+                bottom = 24.dp + padding.calculateBottomPadding() // 动态算上底栏高度
+            ),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             item {
