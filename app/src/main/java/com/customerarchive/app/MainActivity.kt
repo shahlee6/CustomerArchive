@@ -184,7 +184,7 @@ val photo = ImageView(this).apply {
         }
     } catch (_: Exception) {}
 
-    rounded(this, 14, 0)
+    rounded(this, 10, 0)
     clipToOutline = true
 
     setOnClickListener {
