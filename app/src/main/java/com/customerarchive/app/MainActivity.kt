@@ -232,13 +232,24 @@ class MainActivity : ComponentActivity() {
             gravity = Gravity.CENTER_VERTICAL
             setSingleLine(true)
             setText(query)
+            // 使用不透明白色背景，避免搜索框后方内容透出造成遮挡感。
             rounded(this, 18, 1)
             setPadding(dp(16), dp(8), dp(16), dp(8))
-            backgroundTintList = android.content.res.ColorStateList.valueOf(0xFFE5EAF2.toInt())
+            backgroundTintList = null
+            elevation = 0f
         }
-        root.addView(search, LinearLayout.LayoutParams(-1, dp(58)))
+        root.addView(search, LinearLayout.LayoutParams(-1, dp(56)))
 
-        val scroll = ScrollView(this)
+        // 搜索框与客户列表之间留出明确间距，避免视觉上挤压或重叠。
+        val searchGap = View(this)
+        root.addView(searchGap, LinearLayout.LayoutParams(-1, dp(12)))
+
+        val scroll = ScrollView(this).apply {
+            clipToPadding = false
+            clipChildren = false
+            setPadding(0, dp(2), 0, dp(4))
+            overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
+        }
         val grid = GridLayout(this).apply { columnCount = 2; useDefaultMargins = false }
         db.all().filter { it.name.contains(query, true) }.forEach { item ->
             val card = LinearLayout(this).apply {
@@ -250,6 +261,19 @@ class MainActivity : ComponentActivity() {
                 isClickable = true
                 isFocusable = true
                 setOnClickListener { showDetail(item, false) }
+                setOnLongClickListener {
+                    android.app.AlertDialog.Builder(this@MainActivity)
+                        .setTitle("删除客户")
+                        .setMessage("确定删除“${item.name}”及其关联的图片资料吗？此操作无法撤销。")
+                        .setNegativeButton("取消", null)
+                        .setPositiveButton("删除") { _, _ ->
+                            db.delete(item.id)
+                            Toast.makeText(this@MainActivity, "已删除 ${item.name}", Toast.LENGTH_SHORT).show()
+                            showList(search.text.toString())
+                        }
+                        .show()
+                    true
+                }
                 setOnTouchListener { view, event ->
                     when (event.action) {
                         android.view.MotionEvent.ACTION_DOWN ->
@@ -293,11 +317,24 @@ class MainActivity : ComponentActivity() {
             textSize = 40f
             gravity = Gravity.CENTER
             setTextColor(Color.WHITE)
-            background = GradientDrawable().apply {
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                intArrayOf(0xFF4775FF.toInt(), 0xFF2854E8.toInt())
+            ).apply {
                 shape = GradientDrawable.OVAL
-                setColor(0xFF315EFB.toInt())
+                setStroke(dp(1), 0xFF6F91FF.toInt())
             }
-            elevation = dp(6).toFloat()
+            // 柔和、稳定的系统投影；背景保持不透明，避免阴影边缘出现色块。
+            elevation = dp(9).toFloat()
+            translationZ = dp(2).toFloat()
+            stateListAnimator = null
+            isClickable = true
+            isFocusable = true
+            foreground = android.graphics.drawable.RippleDrawable(
+                android.content.res.ColorStateList.valueOf(0x33FFFFFF),
+                null,
+                android.graphics.drawable.ShapeDrawable(android.graphics.drawable.shapes.OvalShape())
+            )
             setOnClickListener {
                 animate().scaleX(0.9f).scaleY(0.9f).setDuration(70).withEndAction {
                     animate().scaleX(1f).scaleY(1f).setDuration(110).start()
@@ -306,6 +343,10 @@ class MainActivity : ComponentActivity() {
             }
         }
         footer.addView(add, FrameLayout.LayoutParams(dp(66), dp(66), Gravity.END or Gravity.CENTER_VERTICAL))
+        footer.clipChildren = false
+        footer.clipToPadding = false
+        root.clipChildren = false
+        root.clipToPadding = false
         root.addView(footer, LinearLayout.LayoutParams(-1, dp(76)))
 
         search.addTextChangedListener(object : android.text.TextWatcher {
