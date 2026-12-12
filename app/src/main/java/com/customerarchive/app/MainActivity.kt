@@ -12,6 +12,7 @@ import android.net.Uri
 import android.os.Bundle
 import android.view.Gravity
 import android.view.View
+import android.view.ViewOutlineProvider
 import android.widget.*
 import androidx.activity.ComponentActivity
 import androidx.activity.result.contract.ActivityResultContracts
@@ -126,6 +127,7 @@ class MainActivity : ComponentActivity() {
     private val photoCaptionInputs = mutableListOf<Pair<Int, EditText>>()
     private var currentPhoto: ImageView? = null
     private var photoListContainer: LinearLayout? = null
+    private var isDetailPage = false
 
     private val photoPicker = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri: Uri? ->
         if (uri != null) {
@@ -161,6 +163,15 @@ class MainActivity : ComponentActivity() {
         showList()
     }
 
+    @Suppress("DEPRECATION")
+    override fun onBackPressed() {
+        if (isDetailPage) {
+            showList(swipeBack = true)
+        } else {
+            super.onBackPressed()
+        }
+    }
+
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
 
     // 降低惯性速度，让列表停止得更柔和，形成更明显的阻尼感。
@@ -191,6 +202,7 @@ class MainActivity : ComponentActivity() {
             orientation = LinearLayout.VERTICAL
             setBackgroundColor(0xFFECE9E3.toInt())
             clipToPadding = false
+            clipChildren = false
         }
         ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
             val bars = insets.getInsets(WindowInsetsCompat.Type.systemBars())
@@ -247,7 +259,8 @@ class MainActivity : ComponentActivity() {
             .start()
     }
 
-    private fun showList(query: String = "") {
+    private fun showList(query: String = "", swipeBack: Boolean = false) {
+        isDetailPage = false
         base()
 
         // 搜索栏悬浮在列表上方；列表从搜索栏下方开始滚动。
@@ -265,6 +278,10 @@ class MainActivity : ComponentActivity() {
         val grid = GridLayout(this).apply {
             columnCount = 2
             useDefaultMargins = false
+            clipChildren = false
+            clipToPadding = false
+            // 为卡片左右两侧预留空间，避免阴影被列表边界裁切。
+            setPadding(dp(7), dp(8), dp(7), dp(12))
         }
         scroll.addView(grid)
         content.addView(scroll, FrameLayout.LayoutParams(-1, -1))
@@ -275,11 +292,19 @@ class MainActivity : ComponentActivity() {
             gravity = Gravity.CENTER_VERTICAL
             setSingleLine(true)
             setText(query)
-            rounded(this, 22, 1)
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM,
+                intArrayOf(0xFFFFFEFB.toInt(), 0xFFF3F0E9.toInt())
+            ).apply {
+                cornerRadius = dp(22).toFloat()
+                setStroke(dp(1), 0xFFD8D1C6.toInt())
+            }
             setPadding(dp(18), dp(8), dp(18), dp(8))
             backgroundTintList = null
-            elevation = dp(8).toFloat()
-            translationZ = dp(3).toFloat()
+            stateListAnimator = null
+            outlineProvider = ViewOutlineProvider.BACKGROUND
+            elevation = dp(11).toFloat()
+            translationZ = dp(4).toFloat()
         }
         content.addView(search, FrameLayout.LayoutParams(-1, dp(54), Gravity.TOP).apply {
             leftMargin = dp(2)
@@ -301,8 +326,10 @@ class MainActivity : ComponentActivity() {
                         cornerRadius = dp(22).toFloat()
                         setStroke(dp(1), 0xFFD9D3C9.toInt())
                     }
-                    elevation = dp(5).toFloat()
-                    translationZ = dp(1).toFloat()
+                    stateListAnimator = null
+                    outlineProvider = ViewOutlineProvider.BACKGROUND
+                    elevation = dp(7).toFloat()
+                    translationZ = dp(2).toFloat()
                     foreground = android.graphics.drawable.RippleDrawable(
                         android.content.res.ColorStateList.valueOf(0x228A8174),
                         null,
@@ -377,7 +404,7 @@ class MainActivity : ComponentActivity() {
                     width = 0
                     height = dp(206)
                     columnSpec = GridLayout.spec(GridLayout.UNDEFINED, 1f)
-                    setMargins(dp(3), dp(3), dp(9), dp(12))
+                    setMargins(dp(7), dp(5), dp(7), dp(14))
                 }
                 grid.addView(card, lp)
             }
@@ -429,10 +456,23 @@ class MainActivity : ComponentActivity() {
             }
             override fun afterTextChanged(s: android.text.Editable?) {}
         })
-        showPage(root)
+        if (swipeBack) {
+            setContentView(root)
+            root.alpha = 0.94f
+            root.translationX = -dp(34).toFloat()
+            root.animate()
+                .alpha(1f)
+                .translationX(0f)
+                .setDuration(240)
+                .setInterpolator(android.view.animation.DecelerateInterpolator(1.6f))
+                .start()
+        } else {
+            showPage(root)
+        }
     }
 
     private fun showDetail(item: Customer?, editing: Boolean) {
+        isDetailPage = true
         editingId = item?.id ?: 0L
         selectedPhoto = item?.photo ?: ""
         tagRows.clear()
@@ -442,8 +482,31 @@ class MainActivity : ComponentActivity() {
         photoListContainer = null
         base()
 
-        val scroll = ScrollView(this).apply {
+        val scroll = object : ScrollView(this) {
+            private var downX = 0f
+            private var downY = 0f
+
+            override fun dispatchTouchEvent(event: android.view.MotionEvent): Boolean {
+                when (event.actionMasked) {
+                    android.view.MotionEvent.ACTION_DOWN -> {
+                        downX = event.x
+                        downY = event.y
+                    }
+                    android.view.MotionEvent.ACTION_UP -> {
+                        val dx = event.x - downX
+                        val dy = event.y - downY
+                        // 只在详情只读状态下响应从左边缘向右滑动，避免编辑时误丢未保存内容。
+                        if (!editing && downX <= dp(48) && dx >= dp(88) && dx > kotlin.math.abs(dy) * 1.35f) {
+                            showList(swipeBack = true)
+                            return true
+                        }
+                    }
+                }
+                return super.dispatchTouchEvent(event)
+            }
+        }.apply {
             clipToPadding = false
+            clipChildren = false
             overScrollMode = View.OVER_SCROLL_IF_CONTENT_SCROLLS
         }
         val body = LinearLayout(this).apply {
