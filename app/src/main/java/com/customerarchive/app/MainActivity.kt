@@ -88,18 +88,46 @@ class MainActivity : ComponentActivity() {
     private var currentPhoto: ImageView? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
-        db = DbHelper(this)
-        showList()
+    super.onCreate(savedInstanceState)
+
+    WindowCompat.setDecorFitsSystemWindows(window, false)
+    window.statusBarColor = Color.TRANSPARENT
+    window.navigationBarColor = Color.TRANSPARENT
+
+    WindowInsetsControllerCompat(
+        window,
+        window.decorView
+    ).apply {
+        isAppearanceLightStatusBars = true
+        isAppearanceLightNavigationBars = true
+    }
+
+    db = DbHelper(this)
+    showList()
     }
 
     private fun base(): LinearLayout {
-        root = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setBackgroundColor(white)
-            setPadding(dp(18), dp(16), dp(18), dp(16))
-        }
-        return root
+    root = LinearLayout(this).apply {
+        orientation = LinearLayout.VERTICAL
+        setBackgroundColor(white)
+    }
+
+    ViewCompat.setOnApplyWindowInsetsListener(root) { view, insets ->
+        val bars = insets.getInsets(
+            WindowInsetsCompat.Type.systemBars()
+        )
+
+        view.setPadding(
+            dp(18) + bars.left,
+            dp(16) + bars.top,
+            dp(18) + bars.right,
+            dp(16) + bars.bottom
+        )
+
+        insets
+    }
+
+    return root
     }
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
     private fun text(s: String, size: Float, bold: Boolean = false): TextView =
@@ -140,14 +168,40 @@ class MainActivity : ComponentActivity() {
                 rounded(this, 24, 2)
                 setOnClickListener { showDetail(item) }
             }
-            val photo = ImageView(this).apply {
-                scaleType = ImageView.ScaleType.CENTER_CROP
-                setBackgroundColor(0xFFF5F5F5.toInt())
-                try { if (item.photo.isNotBlank()) setImageURI(Uri.parse(item.photo)) } catch (_: Exception) {}
-                if (drawable == null) setImageDrawable(null)
-                rounded(this, 7, 2)
-            }
-            card.addView(photo, LinearLayout.LayoutParams(-1, dp(142)))
+            val photoFrame = FrameLayout(this).apply {
+    rounded(this, 17, 2)
+    setPadding(dp(3), dp(3), dp(3), dp(3))
+    clipToOutline = true
+}
+
+val photo = ImageView(this).apply {
+    scaleType = ImageView.ScaleType.CENTER_CROP
+    setBackgroundColor(0xFFF5F5F5.toInt())
+
+    try {
+        if (selectedPhoto.isNotBlank()) {
+            setImageURI(Uri.parse(selectedPhoto))
+        }
+    } catch (_: Exception) {}
+
+    rounded(this, 14, 0)
+    clipToOutline = true
+
+    setOnClickListener {
+        photoPicker.launch(arrayOf("image/*"))
+    }
+}
+
+currentPhoto = photo
+
+photoFrame.addView(
+    photo,
+    FrameLayout.LayoutParams(-1, -1)
+)
+            card.addView(
+    photoFrame,
+    LinearLayout.LayoutParams(-1, dp(142))
+)
             card.addView(text(item.name, 20f).apply { setPadding(0, dp(7), 0, dp(2)) },
                 LinearLayout.LayoutParams(-1, dp(42)))
             val lp = GridLayout.LayoutParams().apply {
@@ -158,8 +212,38 @@ class MainActivity : ComponentActivity() {
         }
         scroll.addView(grid)
         root.addView(scroll, LinearLayout.LayoutParams(-1, 0, 1f))
-        root.addView(addButton("＋", { showDetail(null) }).apply { gravity = Gravity.CENTER; textSize = 36f },
-            LinearLayout.LayoutParams(-1, dp(58)))
+        val footer = FrameLayout(this)
+
+val add = TextView(this).apply {
+    text = "+"
+    textSize = 42f
+    gravity = Gravity.CENTER
+    setTextColor(black)
+
+    background = GradientDrawable().apply {
+        shape = GradientDrawable.OVAL
+        setColor(white)
+        setStroke(dp(2), line)
+    }
+
+    setOnClickListener {
+        showDetail(null)
+    }
+}
+
+footer.addView(
+    add,
+    FrameLayout.LayoutParams(
+        dp(66),
+        dp(66),
+        Gravity.END or Gravity.CENTER_VERTICAL
+    )
+)
+
+root.addView(
+    footer,
+    LinearLayout.LayoutParams(-1, dp(76))
+)
         search.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) { showList(s?.toString() ?: "") }
@@ -175,15 +259,39 @@ class MainActivity : ComponentActivity() {
         base()
         val scroll = ScrollView(this)
         val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        val photo = ImageView(this).apply {
-            scaleType = ImageView.ScaleType.CENTER_CROP
-            setBackgroundColor(0xFFF5F5F5.toInt())
-            try { if (selectedPhoto.isNotBlank()) setImageURI(Uri.parse(selectedPhoto)) } catch (_: Exception) {}
-            rounded(this, 8, 2)
-            setOnClickListener { photoPicker.launch(arrayOf("image/*")) }
+        val photoFrame = FrameLayout(this).apply {
+    rounded(this, 13, 2)
+    setPadding(dp(3), dp(3), dp(3), dp(3))
+    clipToOutline = true
+}
+
+val photo = ImageView(this).apply {
+    scaleType = ImageView.ScaleType.CENTER_CROP
+    setBackgroundColor(0xFFF5F5F5.toInt())
+
+    try {
+        if (item.photo.isNotBlank()) {
+            setImageURI(Uri.parse(item.photo))
         }
-        currentPhoto = photo
-        body.addView(photo, LinearLayout.LayoutParams(dp(230), dp(230)).apply { gravity = Gravity.CENTER; bottomMargin = dp(18) })
+    } catch (_: Exception) {}
+
+    rounded(this, 10, 0)
+    clipToOutline = true
+}
+
+photoFrame.addView(
+    photo,
+    FrameLayout.LayoutParams(
+        -1,
+        -1)
+    )
+        body.addView(
+    photoFrame,
+    LinearLayout.LayoutParams(dp(230), dp(230)).apply {
+        gravity = Gravity.CENTER
+        bottomMargin = dp(18)
+    }
+)
         body.addView(labelledInput("姓名", item?.name ?: ""))
         val tags = item?.tags ?: mutableListOf()
         tags.forEach { addTagRow(body, it.first, it.second) }
