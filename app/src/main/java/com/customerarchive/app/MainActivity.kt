@@ -15,6 +15,7 @@ import android.view.View
 import android.view.ViewOutlineProvider
 import android.widget.*
 import androidx.activity.ComponentActivity
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
@@ -160,16 +161,19 @@ class MainActivity : ComponentActivity() {
             isAppearanceLightNavigationBars = true
         }
         db = DbHelper(this)
-        showList()
-    }
 
-    @Suppress("DEPRECATION")
-    override fun onBackPressed() {
-        if (isDetailPage) {
-            showList(swipeBack = true)
-        } else {
-            super.onBackPressed()
-        }
+        // 使用 AndroidX 返回分发器接管系统返回键和系统边缘返回手势。
+        // 详情页返回主列表；主列表才执行正常退出。
+        onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
+            override fun handleOnBackPressed() {
+                if (isDetailPage) {
+                    showList(swipeBack = true)
+                } else {
+                    finish()
+                }
+            }
+        })
+        showList()
     }
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
@@ -281,7 +285,7 @@ class MainActivity : ComponentActivity() {
             clipChildren = false
             clipToPadding = false
             // 为卡片左右两侧预留空间，避免阴影被列表边界裁切。
-            setPadding(dp(7), dp(8), dp(7), dp(12))
+            setPadding(dp(12), dp(12), dp(12), dp(18))
         }
         scroll.addView(grid)
         content.addView(scroll, FrameLayout.LayoutParams(-1, -1))
@@ -303,12 +307,12 @@ class MainActivity : ComponentActivity() {
             backgroundTintList = null
             stateListAnimator = null
             outlineProvider = ViewOutlineProvider.BACKGROUND
-            elevation = dp(11).toFloat()
-            translationZ = dp(4).toFloat()
+            elevation = dp(15).toFloat()
+            translationZ = dp(6).toFloat()
         }
         content.addView(search, FrameLayout.LayoutParams(-1, dp(54), Gravity.TOP).apply {
-            leftMargin = dp(2)
-            rightMargin = dp(2)
+            leftMargin = dp(6)
+            rightMargin = dp(6)
             topMargin = dp(8)
         })
 
@@ -328,8 +332,8 @@ class MainActivity : ComponentActivity() {
                     }
                     stateListAnimator = null
                     outlineProvider = ViewOutlineProvider.BACKGROUND
-                    elevation = dp(7).toFloat()
-                    translationZ = dp(2).toFloat()
+                    elevation = dp(10).toFloat()
+                    translationZ = dp(3).toFloat()
                     foreground = android.graphics.drawable.RippleDrawable(
                         android.content.res.ColorStateList.valueOf(0x228A8174),
                         null,
@@ -404,7 +408,7 @@ class MainActivity : ComponentActivity() {
                     width = 0
                     height = dp(206)
                     columnSpec = GridLayout.spec(GridLayout.UNDEFINED, 1f)
-                    setMargins(dp(7), dp(5), dp(7), dp(14))
+                    setMargins(dp(9), dp(7), dp(9), dp(18))
                 }
                 grid.addView(card, lp)
             }
