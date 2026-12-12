@@ -333,3 +333,4 @@ private fun addTagRow(parent: LinearLayout, label: String, value: String, editab
         }
     )
 }
+}
