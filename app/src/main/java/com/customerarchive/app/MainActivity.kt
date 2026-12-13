@@ -366,7 +366,7 @@ private fun CustomerArchiveApp(db: DbHelper) {
             if (activity != null) {
                 val canAuth = BiometricManager.from(context).canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_WEAK)
                 if (canAuth == BiometricManager.BIOMETRIC_SUCCESS) {
-                    showBiometricPrompt(activity, "访问受限", "请验证身份以查看该客户档案") {
+                    showBiometricPrompt(activity, "访问受限", "请验证身份以查看该资料") {
                         screenStack.add(Screen.Detail(id, false))
                     }
                 } else {
@@ -381,7 +381,7 @@ private fun CustomerArchiveApp(db: DbHelper) {
     pendingDelete?.let { item ->
         AlertDialog(
             onDismissRequest = { pendingDelete = null },
-            title = { Text("删除客户", color = NeonRed) },
+            title = { Text("删除资料", color = NeonRed) },
             text = { Text("确定删除“${item.name}”及其关联的所有资料吗？此操作无法撤销。", color = TextMain) },
             containerColor = CardBgDark,
             confirmButton = {
@@ -516,9 +516,9 @@ private fun CustomerListScreen(
                     )
                     Spacer(Modifier.width(10.dp))
                     Column {
-                        Text("客户档案", style = MaterialTheme.typography.headlineMedium, color = TextMain, fontWeight = FontWeight.Black)
+                        Text("资料夹", style = MaterialTheme.typography.headlineMedium, color = TextMain, fontWeight = FontWeight.Black)
                         Text(
-                            "/// SYSTEM ONLINE  ///",
+                            "/// SYSTEM OFFLINE  ///",
                             fontSize = 10.sp, color = NeonRed, letterSpacing = 1.sp, fontFamily = FontFamily.Monospace
                         )
                     }
@@ -555,7 +555,7 @@ private fun CustomerListScreen(
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             Icon(Icons.Default.Person, contentDescription = null, modifier = Modifier.size(64.dp), tint = OutlineGrey)
                             Spacer(Modifier.height(12.dp))
-                            Text(if (query.isBlank()) "暂无数据，请添加新档案" else "未检索到匹配结果", color = TextMuted, style = MaterialTheme.typography.bodyLarge)
+                            Text(if (query.isBlank()) "暂无数据，请添加新资料" else "未检索到匹配结果", color = TextMuted, style = MaterialTheme.typography.bodyLarge)
                         }
                     }
                 } else {
@@ -775,7 +775,7 @@ private fun ReadOnlyDetailScreen(
                             TextButton(onClick = { onDeleteRequest(customer) }) {
                                 Icon(Icons.Default.Delete, contentDescription = "删除", tint = NeonRed, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(4.dp))
-                                Text("清除档案", color = NeonRed, fontSize = 14.sp)
+                                Text("清除资料", color = NeonRed, fontSize = 14.sp)
                             }
                         }
                     }
@@ -794,14 +794,14 @@ private fun ReadOnlyDetailScreen(
                     }
                 }
                 item {
-                    SectionCard("资料标签") {
-                        if (customer.tags.isEmpty()) Text("暂无资料标签", color = TextMuted)
+                    SectionCard("资料") {
+                        if (customer.tags.isEmpty()) Text("暂无资料", color = TextMuted)
                         else customer.tags.forEach { (label, value) -> TagReadOnlyRow(label, value) }
                     }
                 }
                 item {
-                    SectionCard("亲属关系") {
-                        if (relations.isEmpty()) Text("暂无亲属关系", color = TextMuted)
+                    SectionCard("关系") {
+                        if (relations.isEmpty()) Text("暂无关系", color = TextMuted)
                         else {
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 relations.forEach { rel ->
@@ -817,12 +817,12 @@ private fun ReadOnlyDetailScreen(
                     }
                 }
                 item {
-                    SectionCard("人物详情") {
+                    SectionCard("事迹") {
                         Text(text = customer.note.ifBlank { "暂无内容" }, style = MaterialTheme.typography.bodyLarge, color = TextMain)
                     }
                 }
                 item {
-                    SectionCard("图片资料") {
+                    SectionCard("图片") {
                         if (photos.isEmpty()) Text("暂无图片", color = TextMuted)
                         else {
                             photos.forEach { photo ->
@@ -835,9 +835,9 @@ private fun ReadOnlyDetailScreen(
                     }
                 }
                 item {
-                    SectionCard("音视频资料") {
+                    SectionCard("音视频") {
                         if (medias.isEmpty()) {
-                            Text("暂无音视频文件", color = TextMuted)
+                            Text("暂无音视频资料", color = TextMuted)
                         } else {
                             medias.forEach { media ->
                                 val isAudio = media.type == "audio"
@@ -927,10 +927,10 @@ private fun EditCustomerScreen(
         AlertDialog(
             onDismissRequest = { showAddRelationDialog = false },
             containerColor = CardBgDark,
-            title = { Text("添加亲属关系", color = TextMain) },
+            title = { Text("添加关系", color = TextMain) },
             text = {
                 Column {
-                    if (availableCustomers.isEmpty()) Text("没有其他客户可供关联", color = TextMuted)
+                    if (availableCustomers.isEmpty()) Text("没有其他资料可供关联", color = TextMuted)
                     else {
                         Box {
                             OutlinedButton(
@@ -939,7 +939,7 @@ private fun EditCustomerScreen(
                                 shape = RoundedCornerShape(12.dp),
                                 colors = ButtonDefaults.outlinedButtonColors(contentColor = TextMain)
                             ) {
-                                Text(selectedCustomer?.name ?: "选择关联客户")
+                                Text(selectedCustomer?.name ?: "选择关联资料")
                             }
                             DropdownMenu(
                                 expanded = expanded,
@@ -957,7 +957,7 @@ private fun EditCustomerScreen(
                         Spacer(Modifier.height(12.dp))
                         OutlinedTextField(
                             value = relationLabel, onValueChange = { relationLabel = it },
-                            label = { Text("关系（如：朋友、父子）") },
+                            label = { Text("关系（如：朋友）") },
                             singleLine = true, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth(),
                             colors = OutlinedTextFieldDefaults.colors(
                                 focusedTextColor = TextMain,
@@ -1071,7 +1071,7 @@ private fun EditCustomerScreen(
                         colors = inputColors
                     )
                 }
-                item { SectionTitle("资料标签") }
+                item { SectionTitle("资料") }
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         tags.forEachIndexed { index, tag ->
@@ -1090,7 +1090,7 @@ private fun EditCustomerScreen(
                         border = androidx.compose.foundation.BorderStroke(1.dp, OutlineGrey)
                     ) { Text("＋ 添加更多资料") }
                 }
-                item { SectionTitle("亲属关系") }
+                item { SectionTitle("关系") }
                 itemsIndexed(relations, key = { _, rel -> "${rel.relatedId}_${rel.relation}" }) { index, rel ->
                     Surface(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp), color = CardBgDark, border = androidx.compose.foundation.BorderStroke(1.dp, OutlineGrey)) {
                         Row(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -1106,18 +1106,18 @@ private fun EditCustomerScreen(
                         shape = RoundedCornerShape(16.dp),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = TextMain),
                         border = androidx.compose.foundation.BorderStroke(1.dp, OutlineGrey)
-                    ) { Text("＋ 添加亲属关系") }
+                    ) { Text("＋ 添加关系") }
                 }
-                item { SectionTitle("人物详情") }
+                item { SectionTitle("事迹") }
                 item {
                     OutlinedTextField(
                         value = note, onValueChange = { note = it },
-                        modifier = Modifier.fillMaxWidth(), placeholder = { Text("填写人物详情", color = TextMuted) },
+                        modifier = Modifier.fillMaxWidth(), placeholder = { Text("填写资料详情", color = TextMuted) },
                         minLines = 5, shape = RoundedCornerShape(16.dp),
                         colors = inputColors
                     )
                 }
-                item { SectionTitle("图片资料") }
+                item { SectionTitle("图片") }
                 itemsIndexed(photos, key = { _, photo -> photo.uri }) { index, photo ->
                     PhotoEditCard(photo, { photos[index] = photos[index].copy(caption = it) }, { photos.removeAt(index) })
                 }
@@ -1130,7 +1130,7 @@ private fun EditCustomerScreen(
                         border = androidx.compose.foundation.BorderStroke(1.dp, OutlineGrey)
                     ) { Text("＋ 添加图片（可多选）") }
                 }
-                item { SectionTitle("音视频资料") }
+                item { SectionTitle("音视频") }
                 itemsIndexed(medias, key = { _, media -> media.uri }) { index, media ->
                     MediaEditCard(media, { medias[index] = medias[index].copy(caption = it) }, { medias.removeAt(index) })
                 }
@@ -1276,7 +1276,7 @@ private fun PhotoEditCard(photo: CustomerPhoto, onChange: (String) -> Unit, onDe
             Spacer(Modifier.height(8.dp))
             OutlinedTextField(
                 value = photo.caption, onValueChange = onChange, modifier = Modifier.fillMaxWidth(),
-                label = { Text("图片说明") }, minLines = 1, maxLines = 4, shape = RoundedCornerShape(14.dp),
+                label = { Text("图片注释") }, minLines = 1, maxLines = 4, shape = RoundedCornerShape(14.dp),
                 colors = OutlinedTextFieldDefaults.colors(
                     focusedTextColor = TextMain,
                     unfocusedTextColor = TextMain,
