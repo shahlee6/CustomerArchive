@@ -111,7 +111,6 @@ data class CustomerEvaluation(
     var level: Int = 5
 )
 
-// ✅ 新增：时间线事件
 data class CustomerEvent(
     val id: Long = System.nanoTime(),
     var time: Long = System.currentTimeMillis(),
@@ -212,7 +211,6 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context.applicationContext, 
         return result
     }
 
-    // ✅ 新增：读取事件
     fun events(customerId: Long): MutableList<CustomerEvent> {
         val result = mutableListOf<CustomerEvent>()
         readableDatabase.rawQuery("SELECT time, title, detail FROM customer_events WHERE customer_id=? ORDER BY time ASC", arrayOf(customerId.toString())).use { c ->
@@ -288,7 +286,6 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context.applicationContext, 
         }
     }
 
-    // ✅ 新增：事件写入（内部）
     private fun saveEventsInternal(db: SQLiteDatabase, customerId: Long, events: List<CustomerEvent>) {
         db.delete("customer_events", "customer_id=?", arrayOf(customerId.toString()))
         events.forEach { e ->
@@ -324,14 +321,12 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context.applicationContext, 
         db.beginTransaction()
         try { saveEvaluationsInternal(db, customerId, evals); db.setTransactionSuccessful() } finally { db.endTransaction() }
     }
-    // ✅ 新增：公共事件写入
     fun saveEvents(customerId: Long, events: List<CustomerEvent>) {
         val db = writableDatabase
         db.beginTransaction()
         try { saveEventsInternal(db, customerId, events); db.setTransactionSuccessful() } finally { db.endTransaction() }
     }
 
-    // ✅ 原子保存：客户 + 图片 + 关系 + 媒体 + 评估 + 时间线
     fun saveBundle(
         item: Customer,
         photos: List<CustomerPhoto>,
@@ -392,7 +387,7 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context.applicationContext, 
     }
 }
 
-// ==================== Screen 路由（新增关系图谱） ====================
+// ==================== Screen 路由 ====================
 
 private sealed class Screen {
     object List : Screen()
@@ -503,7 +498,6 @@ private fun buildExportJson(db: DbHelper, customers: List<Customer>): String {
     return root.toString(2)
 }
 
-// ✅ 导入：两阶段处理（先保存客户拿新 id，再保存子表并重映射关系）
 private suspend fun importFromJson(db: DbHelper, jsonStr: String): Int = withContext(Dispatchers.IO) {
     val root = JSONObject(jsonStr)
     val arr = root.optJSONArray("customers") ?: return@withContext 0
@@ -650,7 +644,6 @@ private fun CustomerArchiveApp(db: DbHelper) {
 
     BackHandler(enabled = screenStack.size > 1) { screenStack.removeAt(screenStack.lastIndex) }
 
-    // 导出
     val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
@@ -664,7 +657,6 @@ private fun CustomerArchiveApp(db: DbHelper) {
         }
     }
 
-    // ✅ 导入
     val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
@@ -880,7 +872,8 @@ private fun CustomerListScreen(
                 )
 
                 when {
-                    loading -> SkeletonGrid()
+                    // ✅ 骨架屏在 ColumnScope 中调用，weight 合法
+                    loading -> SkeletonGrid(Modifier.fillMaxWidth().weight(1f))
                     customers.isEmpty() -> {
                         Box(modifier = Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -925,9 +918,9 @@ private fun CustomerListScreen(
     }
 }
 
-// ✅ 骨架屏
+// ✅ 骨架屏：改为接收 modifier 参数，内部不再使用 weight
 @Composable
-private fun SkeletonGrid() {
+private fun SkeletonGrid(modifier: Modifier = Modifier) {
     val infiniteTransition = rememberInfiniteTransition(label = "skeleton")
     val phase by infiniteTransition.animateFloat(
         initialValue = 0f, targetValue = 1f,
@@ -941,7 +934,7 @@ private fun SkeletonGrid() {
     )
     LazyVerticalGrid(
         columns = GridCells.Fixed(2),
-        modifier = Modifier.fillMaxWidth().weight(1f),
+        modifier = modifier.fillMaxWidth(),
         contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 110.dp),
         horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(14.dp),
         userScrollEnabled = false
@@ -1068,7 +1061,6 @@ private fun ReadOnlyDetailScreen(
     val birthDate = customer.tags.find { it.first.contains("出生") || it.first == "生日" }?.second.orEmpty()
     val ageText = calculateAge(birthDate)
 
-    // ✅ 图片全屏查看
     var viewerIndex by remember { mutableStateOf<Int?>(null) }
     viewerIndex?.let { idx ->
         PhotoViewerDialog(
@@ -1148,15 +1140,12 @@ private fun ReadOnlyDetailScreen(
                     }
                 }
 
-                // ✅ 时间线卡片
                 item {
                     SectionCard("时间线") {
                         if (events.isEmpty()) Text("暂无事件", color = TextMuted)
-                        else {
-                            Column(Modifier.fillMaxWidth()) {
-                                events.forEachIndexed { index, event ->
-                                    TimelineItem(event, isLast = index == events.lastIndex)
-                                }
+                        else Column(Modifier.fillMaxWidth()) {
+                            events.forEachIndexed { index, event ->
+                                TimelineItem(event, isLast = index == events.lastIndex)
                             }
                         }
                     }
@@ -1210,7 +1199,6 @@ private fun ReadOnlyDetailScreen(
                     }
                 }
 
-                // ✅ 内嵌音视频
                 item {
                     SectionCard("音视频") {
                         if (medias.isEmpty()) Text("暂无音视频资料", color = TextMuted)
@@ -1239,7 +1227,6 @@ private fun ReadOnlyDetailScreen(
     }
 }
 
-// ✅ 时间线条目
 @Composable
 private fun TimelineItem(event: CustomerEvent, isLast: Boolean) {
     Row(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
@@ -1260,12 +1247,11 @@ private fun TimelineItem(event: CustomerEvent, isLast: Boolean) {
     }
 }
 
-// ✅ 照片全屏查看 + 缩放
 @OptIn(ExperimentalFoundationApi::class)
 @Composable
 private fun PhotoViewerDialog(photos: List<String>, initialIndex: Int, onDismiss: () -> Unit) {
     if (photos.isEmpty()) { onDismiss(); return }
-    val pageCount = if (initialIndex == -1) photos.size else photos.size
+    val pageCount = photos.size
     val pagerState = rememberPagerState(initialPage = if (initialIndex < 0) 0 else initialIndex) { pageCount }
     Dialog(
         onDismissRequest = onDismiss,
@@ -1312,7 +1298,6 @@ private fun ZoomableImage(uri: String) {
     )
 }
 
-// ✅ 内嵌音频播放器
 @Composable
 private fun EmbeddedAudioPlayer(uri: String) {
     val context = LocalContext.current
@@ -1374,7 +1359,6 @@ private fun EmbeddedAudioPlayer(uri: String) {
     }
 }
 
-// ✅ 内嵌视频播放器（VideoView + MediaController）
 @Composable
 private fun EmbeddedVideoPlayer(uri: String) {
     val context = LocalContext.current
@@ -1683,7 +1667,6 @@ private fun EditCustomerScreen(
                     ) { Text("＋ 添加评估项目") }
                 }
 
-                // ✅ 时间线编辑区
                 item { SectionTitle("时间线") }
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1785,7 +1768,6 @@ private data class LoadedEditData(
     val events: List<CustomerEvent>
 )
 
-// ✅ 时间线编辑行（日期选择 + 标题 + 描述）
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun TimelineEditRow(
@@ -1846,6 +1828,7 @@ private fun TimelineEditRow(
             dismissButton = { TextButton(onClick = { showDatePicker = false }) { Text("取消", color = TextMuted) } },
             colors = DatePickerDefaults.colors(containerColor = CardBgDark)
         ) {
+            // ✅ 修正：subheadContentColor（不是 subheadlineContentColor）
             DatePicker(
                 state = state,
                 colors = DatePickerDefaults.colors(
@@ -1853,7 +1836,7 @@ private fun TimelineEditRow(
                     titleContentColor = TextMain,
                     headlineContentColor = TextMain,
                     weekdayContentColor = TextMuted,
-                    subheadlineContentColor = TextMuted,
+                    subheadContentColor = TextMuted,
                     dayContentColor = TextMain,
                     selectedDayContainerColor = NeonRed,
                     selectedDayContentColor = Color.White,
@@ -1873,7 +1856,6 @@ private data class GraphData(
     val second: List<CustomerRelation>,
     val centerName: String
 )
-private data class GraphEdge(val fromId: Long, val toId: Long, val label: String)
 
 @Composable
 private fun RelationGraphScreen(
@@ -1933,9 +1915,6 @@ private fun RelationGraphScreen(
 
 @Composable
 private fun GraphCanvas(data: GraphData, modifier: Modifier, onOpen: (Long) -> Unit) {
-    val density = LocalDensity.current
-    val dp16 = with(density) { 16.dp.toPx() }
-
     BoxWithConstraints(modifier) {
         val w = constraints.maxWidth.toFloat()
         val h = constraints.maxHeight.toFloat()
@@ -1958,22 +1937,16 @@ private fun GraphCanvas(data: GraphData, modifier: Modifier, onOpen: (Long) -> U
             val nodeRadius = 20.dp.toPx()
             val centerRadius = 28.dp.toPx()
 
-            // 连线：中心 -> 一圈
             directPositions.forEach { (pos, _) ->
                 drawLine(NeonRed.copy(alpha = 0.6f), centerPos, pos, strokeWidth = 2.dp.toPx())
             }
-            // 连线：一圈 -> 二圈（如果二圈节点的关系来自某圈，则连到该圈）
-            secondPositions.forEach { (pos, rel) ->
-                // 找到 rel 关联到的圈节点（取第一个匹配的）
-                // 关系图谱里 second 是 rel.relatedId 是二圈节点；连线来源是一圈节点
-                // 由于数据限制，无法精确知道二圈来自哪个一圈，用最近的圈节点近似连线（简单但可用）
+            secondPositions.forEach { (pos, _) ->
                 val nearest = directPositions.minByOrNull { (p, _) -> (p - pos).getDistance() }
                 if (nearest != null) {
                     drawLine(NeonRedDark.copy(alpha = 0.4f), nearest.first, pos, strokeWidth = 1.5.dp.toPx())
                 }
             }
 
-            // 画中心节点
             drawCircle(color = NeonRed, radius = centerRadius, center = centerPos)
             drawContext.canvas.nativeCanvas.drawText(
                 data.center.name.firstOrNull()?.toString() ?: "?",
@@ -1985,7 +1958,6 @@ private fun GraphCanvas(data: GraphData, modifier: Modifier, onOpen: (Long) -> U
                 Paint().apply { color = TextMain.toArgb(); textSize = 11.sp.toPx(); textAlign = Paint.Align.CENTER; isAntiAlias = true }
             )
 
-            // 画一圈节点
             directPositions.forEach { (pos, rel) ->
                 drawCircle(color = NeonRedDark, radius = nodeRadius, center = pos)
                 drawContext.canvas.nativeCanvas.drawText(
@@ -1997,14 +1969,12 @@ private fun GraphCanvas(data: GraphData, modifier: Modifier, onOpen: (Long) -> U
                     rel.relatedName, pos.x, pos.y + nodeRadius + 12.dp.toPx(),
                     Paint().apply { color = TextMain.toArgb(); textSize = 10.sp.toPx(); textAlign = Paint.Align.CENTER; isAntiAlias = true }
                 )
-                // 关系标签
                 drawContext.canvas.nativeCanvas.drawText(
                     rel.relation, pos.x, pos.y + nodeRadius + 24.dp.toPx(),
                     Paint().apply { color = NeonRed.toArgb(); textSize = 9.sp.toPx(); textAlign = Paint.Align.CENTER; isAntiAlias = true }
                 )
             }
 
-            // 画二圈节点
             secondPositions.forEach { (pos, rel) ->
                 drawCircle(color = OutlineGrey, radius = nodeRadius * 0.85f, center = pos)
                 drawContext.canvas.nativeCanvas.drawText(
@@ -2019,7 +1989,6 @@ private fun GraphCanvas(data: GraphData, modifier: Modifier, onOpen: (Long) -> U
             }
         }
 
-        // 点击检测
         Box(
             Modifier.fillMaxSize().pointerInput(directPositions, secondPositions) {
                 detectTapGestures { offset ->
