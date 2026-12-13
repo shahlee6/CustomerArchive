@@ -89,14 +89,22 @@ data class CustomerPhoto(var uri: String, var caption: String = "")
 data class CustomerRelation(val relatedId: Long, val relatedName: String, val relation: String)
 data class CustomerMedia(val type: String, var uri: String, var caption: String = "")
 
+// ✅ 新增：评估项目（等级 1~10）
+data class CustomerEvaluation(
+    val id: Long = System.nanoTime(),
+    var name: String = "",
+    var level: Int = 5
+)
+
 private data class TagEdit(val id: Long = System.nanoTime(), val label: String, val value: String)
 
-class DbHelper(context: Context) : SQLiteOpenHelper(context, "customers.db", null, 4) {
+class DbHelper(context: Context) : SQLiteOpenHelper(context, "customers.db", null, 5) {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE customers (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, photo TEXT, tags TEXT, note TEXT)")
         createPhotoTable(db)
         createRelationTable(db)
         createMediaTable(db)
+        createEvaluationTable(db)
     }
 
     private fun createPhotoTable(db: SQLiteDatabase) {
@@ -111,10 +119,15 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, "customers.db", nul
         db.execSQL("CREATE TABLE IF NOT EXISTS customer_media (id INTEGER PRIMARY KEY AUTOINCREMENT, customer_id INTEGER NOT NULL, type TEXT NOT NULL, uri TEXT NOT NULL, caption TEXT)")
     }
 
+    private fun createEvaluationTable(db: SQLiteDatabase) {
+        db.execSQL("CREATE TABLE IF NOT EXISTS customer_evaluations (id INTEGER PRIMARY KEY AUTOINCREMENT, customer_id INTEGER NOT NULL, name TEXT NOT NULL, level INTEGER NOT NULL)")
+    }
+
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
         if (oldVersion < 2) createPhotoTable(db)
         if (oldVersion < 3) createRelationTable(db)
         if (oldVersion < 4) createMediaTable(db)
+        if (oldVersion < 5) createEvaluationTable(db)
     }
 
     fun all(): MutableList<Customer> {
@@ -156,6 +169,17 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, "customers.db", nul
         val result = mutableListOf<CustomerMedia>()
         readableDatabase.rawQuery("SELECT type, uri, caption FROM customer_media WHERE customer_id=? ORDER BY id ASC", arrayOf(customerId.toString())).use { c ->
             while (c.moveToNext()) result.add(CustomerMedia(c.getString(0) ?: "video", c.getString(1) ?: "", c.getString(2) ?: ""))
+        }
+        return result
+    }
+
+    // ✅ 新增：读取评估
+    fun evaluations(customerId: Long): MutableList<CustomerEvaluation> {
+        val result = mutableListOf<CustomerEvaluation>()
+        readableDatabase.rawQuery("SELECT name, level FROM customer_evaluations WHERE customer_id=? ORDER BY id ASC", arrayOf(customerId.toString())).use { c ->
+            while (c.moveToNext()) {
+                result.add(CustomerEvaluation(name = c.getString(0) ?: "", level = c.getInt(1).coerceIn(1, 10)))
+            }
         }
         return result
     }
@@ -228,9 +252,28 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, "customers.db", nul
         } finally { db.endTransaction() }
     }
 
+    // ✅ 新增：保存评估（整表覆盖）
+    fun saveEvaluations(customerId: Long, evals: List<CustomerEvaluation>) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.delete("customer_evaluations", "customer_id=?", arrayOf(customerId.toString()))
+            evals.forEach { eval ->
+                val values = ContentValues().apply {
+                    put("customer_id", customerId)
+                    put("name", eval.name)
+                    put("level", eval.level.coerceIn(1, 10))
+                }
+                db.insert("customer_evaluations", null, values)
+            }
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
+    }
+
     fun delete(id: Long) {
         writableDatabase.delete("customer_photos", "customer_id=?", arrayOf(id.toString()))
         writableDatabase.delete("customer_media", "customer_id=?", arrayOf(id.toString()))
+        writableDatabase.delete("customer_evaluations", "customer_id=?", arrayOf(id.toString()))
         writableDatabase.delete("customer_relations", "customer_id=? OR related_id=?", arrayOf(id.toString(), id.toString()))
         writableDatabase.delete("customers", "id=?", arrayOf(id.toString()))
     }
@@ -500,11 +543,9 @@ private fun CustomerListScreen(
                 .fillMaxSize()
                 .background(Brush.verticalGradient(listOf(DeepBlack, SpaceGrey)))
         ) {
-            // 背景粒子星空
             StarfieldBackground(modifier = Modifier.fillMaxSize())
 
             Column(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
-                // ✅ 科技感顶部标题区
                 Row(
                     modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 12.dp),
                     verticalAlignment = Alignment.CenterVertically
@@ -525,7 +566,6 @@ private fun CustomerListScreen(
                     }
                 }
 
-                // ✅ 带霓虹光晕的搜索框
                 OutlinedTextField(
                     value = query, onValueChange = onQueryChange,
                     modifier = Modifier
@@ -572,7 +612,6 @@ private fun CustomerListScreen(
                 }
             }
 
-            // ✅ 呼吸灯效果的悬浮按钮
             val infiniteTransition = rememberInfiniteTransition(label = "fab")
             val fabAlpha by infiniteTransition.animateFloat(
                 initialValue = 0.3f, targetValue = 1f,
@@ -611,7 +650,6 @@ private fun CustomerCard(
     sharedTransitionScope: SharedTransitionScope, animatedVisibilityScope: AnimatedVisibilityScope,
     item: Customer, onOpen: (Customer) -> Unit
 ) {
-    // ✅ 错峰入场动画状态
     var visible by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
         visible = true
@@ -626,7 +664,6 @@ private fun CustomerCard(
                 .graphicsLayer { alpha = itemAlpha; translationY = itemOffsetY.toPx() }
                 .clickable { onOpen(item) }
         ) {
-            // 卡片背部的红色缝线光晕
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -650,7 +687,6 @@ private fun CustomerCard(
                                 .sharedElement(rememberSharedContentState(key = "photo_${item.id}"), animatedVisibilityScope),
                             shape = RoundedCornerShape(16.dp)
                         )
-                        // 微型科技装饰文字
                         Text(
                             text = "ID:0x${Integer.toHexString(item.id.toInt())}",
                             fontSize = 8.sp,
@@ -673,7 +709,7 @@ private fun CustomerCard(
                         Text(
                             text = item.name,
                             style = MaterialTheme.typography.titleMedium,
-                         color = TextMain,
+                            color = TextMain,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier
@@ -736,6 +772,8 @@ private fun ReadOnlyDetailScreen(
     val photos = remember(customer.id) { db.photos(customer.id) }
     val relations = remember(customer.id) { db.relations(customer.id) }
     val medias = remember(customer.id) { db.medias(customer.id) }
+    // ✅ 读取评估
+    val evaluations = remember(customer.id) { db.evaluations(customer.id) }
 
     val density = LocalDensity.current
     val swipeThreshold = with(density) { 110.dp.toPx() }
@@ -798,6 +836,34 @@ private fun ReadOnlyDetailScreen(
                     SectionCard("资料") {
                         if (customer.tags.isEmpty()) Text("暂无资料", color = TextMuted)
                         else customer.tags.forEach { (label, value) -> TagReadOnlyRow(label, value) }
+                    }
+                }
+                // ✅ 新增：评估卡片（位于"资料"卡片下方）
+                item {
+                    SectionCard("评估") {
+                        if (evaluations.isEmpty()) Text("暂无评估", color = TextMuted)
+                        else {
+                            evaluations.forEach { eval ->
+                                Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+                                    Row(verticalAlignment = Alignment.CenterVertically) {
+                                        Text(
+                                            text = eval.name.ifBlank { "未命名" },
+                                            style = MaterialTheme.typography.bodyLarge,
+                                            color = TextMain,
+                                            modifier = Modifier.weight(1f)
+                                        )
+                                        Text(
+                                            text = "${eval.level} / 10",
+                                            color = NeonRed,
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = 14.sp
+                                        )
+                                    }
+                                    Spacer(Modifier.height(6.dp))
+                                    LevelBar(eval.level)
+                                }
+                            }
+                        }
                     }
                 }
                 item {
@@ -917,6 +983,13 @@ private fun EditCustomerScreen(
         mutableStateListOf<CustomerMedia>().apply { customer?.takeIf { it.id != 0L }?.let { addAll(db.medias(it.id)) } }
     }
 
+    // ✅ 新增：评估项目状态
+    val evaluations = remember(customer?.id) {
+        mutableStateListOf<CustomerEvaluation>().apply {
+            customer?.takeIf { it.id != 0L }?.let { addAll(db.evaluations(it.id)) }
+        }
+    }
+
     var showAddRelationDialog by remember { mutableStateOf(false) }
 
     if (showAddRelationDialog) {
@@ -1025,6 +1098,8 @@ private fun EditCustomerScreen(
             db.savePhotos(savedId, photos)
             db.saveRelations(savedId, relations)
             db.saveMedias(savedId, medias)
+            // ✅ 新增：保存评估
+            db.saveEvaluations(savedId, evaluations)
             onSaved()
         } else {
             Toast.makeText(context, "保存失败，请重试", Toast.LENGTH_SHORT).show()
@@ -1102,6 +1177,38 @@ private fun EditCustomerScreen(
                         border = androidx.compose.foundation.BorderStroke(1.dp, OutlineGrey)
                     ) { Text("＋ 添加更多资料") }
                 }
+
+                // ✅ 新增：评估编辑区（位于资料之后、关系之前）
+                item { SectionTitle("评估") }
+                item {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        evaluations.forEach { eval ->
+                            key(eval.id) {
+                                EvaluationEditRow(
+                                    eval = eval,
+                                    onChange = { newName, newLevel ->
+                                        val i = evaluations.indexOfFirst { it.id == eval.id }
+                                        if (i >= 0) evaluations[i] = evaluations[i].copy(name = newName, level = newLevel)
+                                    },
+                                    onDelete = {
+                                        val i = evaluations.indexOfFirst { it.id == eval.id }
+                                        if (i >= 0) evaluations.removeAt(i)
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+                item {
+                    OutlinedButton(
+                        onClick = { evaluations.add(CustomerEvaluation(name = "", level = 5)) },
+                        modifier = Modifier.fillMaxWidth().height(48.dp),
+                        shape = RoundedCornerShape(16.dp),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = TextMain),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, OutlineGrey)
+                    ) { Text("＋ 添加评估项目") }
+                }
+
                 item { SectionTitle("关系") }
                 itemsIndexed(relations, key = { _, rel -> "${rel.relatedId}_${rel.relation}" }) { index, rel ->
                     Surface(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp), color = CardBgDark, border = androidx.compose.foundation.BorderStroke(1.dp, OutlineGrey)) {
@@ -1165,6 +1272,93 @@ private fun EditCustomerScreen(
                     }
                 }
             }
+        }
+    }
+}
+
+// ✅ 新增：评估编辑行
+@Composable
+private fun EvaluationEditRow(
+    eval: CustomerEvaluation,
+    onChange: (String, Int) -> Unit,
+    onDelete: () -> Unit
+) {
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp),
+        color = CardBgDark,
+        border = androidx.compose.foundation.BorderStroke(1.dp, OutlineGrey)
+    ) {
+        Column(Modifier.padding(12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(
+                    value = eval.name,
+                    onValueChange = { onChange(it, eval.level) },
+                    modifier = Modifier.weight(1f),
+                    label = { Text("评估项目", style = TextStyle(fontSize = 12.sp)) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(10.dp),
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = NeonRed, unfocusedBorderColor = OutlineGrey,
+                        focusedTextColor = TextMain, unfocusedTextColor = TextMain,
+                        focusedContainerColor = SpaceGrey, unfocusedContainerColor = SpaceGrey,
+                        cursorColor = NeonRed
+                    )
+                )
+                Spacer(Modifier.width(8.dp))
+                IconButton(onClick = onDelete) {
+                    Icon(Icons.Default.Delete, contentDescription = "删除", tint = NeonRed)
+                }
+            }
+            Spacer(Modifier.height(10.dp))
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("等级", style = TextStyle(fontSize = 12.sp), color = TextMuted, modifier = Modifier.width(34.dp))
+                LevelSelector(
+                    level = eval.level,
+                    modifier = Modifier.weight(1f)
+                ) { onChange(eval.name, it) }
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    text = "${eval.level}",
+                    color = NeonRed,
+                    fontWeight = FontWeight.Bold,
+                    fontSize = 14.sp,
+                    modifier = Modifier.width(24.dp)
+                )
+            }
+        }
+    }
+}
+
+// ✅ 新增：只读等级条（1~10 级）
+@Composable
+private fun LevelBar(level: Int, modifier: Modifier = Modifier) {
+    Row(modifier = modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+        (1..10).forEach { i ->
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(8.dp)
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(if (i <= level) NeonRed else OutlineGrey)
+            )
+        }
+    }
+}
+
+// ✅ 新增：可点击等级选择器（1~10 级）
+@Composable
+private fun LevelSelector(level: Int, modifier: Modifier = Modifier, onLevelChange: (Int) -> Unit) {
+    Row(modifier = modifier, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+        (1..10).forEach { i ->
+            Box(
+                modifier = Modifier
+                    .weight(1f)
+                    .height(24.dp)
+                    .clip(RoundedCornerShape(4.dp))
+                    .background(if (i <= level) NeonRed else OutlineGrey)
+                    .clickable { onLevelChange(i) }
+            )
         }
     }
 }
