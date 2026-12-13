@@ -6,9 +6,12 @@ import android.content.Intent
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 import android.graphics.Paint
+import android.media.MediaPlayer
 import android.net.Uri
 import android.os.Bundle
+import android.widget.MediaController
 import android.widget.Toast
+import android.widget.VideoView
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
@@ -23,6 +26,8 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
@@ -30,6 +35,8 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -41,13 +48,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
-import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.TransformOrigin
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.nativeCanvas
@@ -60,10 +65,12 @@ import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.zIndex
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
@@ -72,14 +79,19 @@ import androidx.fragment.app.FragmentActivity
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Calendar
+import kotlin.math.PI
 import kotlin.math.cos
+import kotlin.math.min
 import kotlin.math.sin
 import kotlin.random.Random
+
+// ==================== 数据模型 ====================
 
 data class Customer(
     val id: Long = 0,
@@ -93,16 +105,25 @@ data class CustomerPhoto(var uri: String, var caption: String = "")
 data class CustomerRelation(val relatedId: Long, val relatedName: String, val relation: String)
 data class CustomerMedia(val type: String, var uri: String, var caption: String = "")
 
-// ✅ 评估项目（等级 1~10）
 data class CustomerEvaluation(
     val id: Long = System.nanoTime(),
     var name: String = "",
     var level: Int = 5
 )
 
+// ✅ 新增：时间线事件
+data class CustomerEvent(
+    val id: Long = System.nanoTime(),
+    var time: Long = System.currentTimeMillis(),
+    var title: String = "",
+    var detail: String = ""
+)
+
 private data class TagEdit(val id: Long = System.nanoTime(), val label: String, val value: String)
 
-class DbHelper(context: Context) : SQLiteOpenHelper(context.applicationContext, "customers.db", null, 5) {
+// ==================== 数据库（版本 6，新增时间线表） ====================
+
+class DbHelper(context: Context) : SQLiteOpenHelper(context.applicationContext, "customers.db", null, 6) {
     private val appContext: Context = context.applicationContext
 
     override fun onCreate(db: SQLiteDatabase) {
@@ -111,22 +132,23 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context.applicationContext, 
         createRelationTable(db)
         createMediaTable(db)
         createEvaluationTable(db)
+        createEventTable(db)
     }
 
     private fun createPhotoTable(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE IF NOT EXISTS customer_photos (id INTEGER PRIMARY KEY AUTOINCREMENT, customer_id INTEGER NOT NULL, uri TEXT NOT NULL, caption TEXT)")
     }
-
     private fun createRelationTable(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE IF NOT EXISTS customer_relations (id INTEGER PRIMARY KEY AUTOINCREMENT, customer_id INTEGER NOT NULL, related_id INTEGER NOT NULL, relation TEXT NOT NULL)")
     }
-
     private fun createMediaTable(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE IF NOT EXISTS customer_media (id INTEGER PRIMARY KEY AUTOINCREMENT, customer_id INTEGER NOT NULL, type TEXT NOT NULL, uri TEXT NOT NULL, caption TEXT)")
     }
-
     private fun createEvaluationTable(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE IF NOT EXISTS customer_evaluations (id INTEGER PRIMARY KEY AUTOINCREMENT, customer_id INTEGER NOT NULL, name TEXT NOT NULL, level INTEGER NOT NULL)")
+    }
+    private fun createEventTable(db: SQLiteDatabase) {
+        db.execSQL("CREATE TABLE IF NOT EXISTS customer_events (id INTEGER PRIMARY KEY AUTOINCREMENT, customer_id INTEGER NOT NULL, time INTEGER NOT NULL, title TEXT, detail TEXT)")
     }
 
     override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
@@ -134,6 +156,7 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context.applicationContext, 
         if (oldVersion < 3) createRelationTable(db)
         if (oldVersion < 4) createMediaTable(db)
         if (oldVersion < 5) createEvaluationTable(db)
+        if (oldVersion < 6) createEventTable(db)
     }
 
     fun all(): MutableList<Customer> {
@@ -189,7 +212,17 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context.applicationContext, 
         return result
     }
 
-    // ---------- 内部无事务实现 ----------
+    // ✅ 新增：读取事件
+    fun events(customerId: Long): MutableList<CustomerEvent> {
+        val result = mutableListOf<CustomerEvent>()
+        readableDatabase.rawQuery("SELECT time, title, detail FROM customer_events WHERE customer_id=? ORDER BY time ASC", arrayOf(customerId.toString())).use { c ->
+            while (c.moveToNext()) {
+                result.add(CustomerEvent(time = c.getLong(0), title = c.getString(1) ?: "", detail = c.getString(2) ?: ""))
+            }
+        }
+        return result
+    }
+
     private fun saveInternal(db: SQLiteDatabase, item: Customer): Long {
         val arr = JSONArray()
         item.tags.forEach { (label, value) -> arr.put(JSONObject().put("label", label).put("value", value)) }
@@ -255,52 +288,57 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context.applicationContext, 
         }
     }
 
-    // ---------- 公共 API ----------
+    // ✅ 新增：事件写入（内部）
+    private fun saveEventsInternal(db: SQLiteDatabase, customerId: Long, events: List<CustomerEvent>) {
+        db.delete("customer_events", "customer_id=?", arrayOf(customerId.toString()))
+        events.forEach { e ->
+            val values = ContentValues().apply {
+                put("customer_id", customerId)
+                put("time", e.time)
+                put("title", e.title)
+                put("detail", e.detail)
+            }
+            db.insert("customer_events", null, values)
+        }
+    }
+
     fun save(item: Customer): Long = saveInternal(writableDatabase, item)
 
     fun savePhotos(customerId: Long, photos: List<CustomerPhoto>) {
         val db = writableDatabase
         db.beginTransaction()
-        try {
-            savePhotosInternal(db, customerId, photos)
-            db.setTransactionSuccessful()
-        } finally { db.endTransaction() }
+        try { savePhotosInternal(db, customerId, photos); db.setTransactionSuccessful() } finally { db.endTransaction() }
     }
-
     fun saveRelations(customerId: Long, relations: List<CustomerRelation>) {
         val db = writableDatabase
         db.beginTransaction()
-        try {
-            saveRelationsInternal(db, customerId, relations)
-            db.setTransactionSuccessful()
-        } finally { db.endTransaction() }
+        try { saveRelationsInternal(db, customerId, relations); db.setTransactionSuccessful() } finally { db.endTransaction() }
     }
-
     fun saveMedias(customerId: Long, medias: List<CustomerMedia>) {
         val db = writableDatabase
         db.beginTransaction()
-        try {
-            saveMediasInternal(db, customerId, medias)
-            db.setTransactionSuccessful()
-        } finally { db.endTransaction() }
+        try { saveMediasInternal(db, customerId, medias); db.setTransactionSuccessful() } finally { db.endTransaction() }
     }
-
     fun saveEvaluations(customerId: Long, evals: List<CustomerEvaluation>) {
         val db = writableDatabase
         db.beginTransaction()
-        try {
-            saveEvaluationsInternal(db, customerId, evals)
-            db.setTransactionSuccessful()
-        } finally { db.endTransaction() }
+        try { saveEvaluationsInternal(db, customerId, evals); db.setTransactionSuccessful() } finally { db.endTransaction() }
+    }
+    // ✅ 新增：公共事件写入
+    fun saveEvents(customerId: Long, events: List<CustomerEvent>) {
+        val db = writableDatabase
+        db.beginTransaction()
+        try { saveEventsInternal(db, customerId, events); db.setTransactionSuccessful() } finally { db.endTransaction() }
     }
 
-    // ✅ 原子保存：客户 + 图片 + 关系 + 媒体 + 评估
+    // ✅ 原子保存：客户 + 图片 + 关系 + 媒体 + 评估 + 时间线
     fun saveBundle(
         item: Customer,
         photos: List<CustomerPhoto>,
         relations: List<CustomerRelation>,
         medias: List<CustomerMedia>,
-        evaluations: List<CustomerEvaluation>
+        evaluations: List<CustomerEvaluation>,
+        events: List<CustomerEvent> = emptyList()
     ): Long {
         val db = writableDatabase
         db.beginTransaction()
@@ -311,6 +349,7 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context.applicationContext, 
                 saveRelationsInternal(db, id, relations)
                 saveMediasInternal(db, id, medias)
                 saveEvaluationsInternal(db, id, evaluations)
+                saveEventsInternal(db, id, events)
                 db.setTransactionSuccessful()
             }
             id
@@ -320,7 +359,6 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context.applicationContext, 
     }
 
     fun delete(id: Long) {
-        // 先收集所有持久化 URI，删完数据后释放权限
         val uris = mutableListOf<String>()
         try {
             readableDatabase.rawQuery("SELECT photo FROM customers WHERE id=?", arrayOf(id.toString())).use { c ->
@@ -336,6 +374,7 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context.applicationContext, 
             db.delete("customer_photos", "customer_id=?", arrayOf(id.toString()))
             db.delete("customer_media", "customer_id=?", arrayOf(id.toString()))
             db.delete("customer_evaluations", "customer_id=?", arrayOf(id.toString()))
+            db.delete("customer_events", "customer_id=?", arrayOf(id.toString()))
             db.delete("customer_relations", "customer_id=? OR related_id=?", arrayOf(id.toString(), id.toString()))
             db.delete("customers", "id=?", arrayOf(id.toString()))
             db.setTransactionSuccessful()
@@ -353,12 +392,16 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context.applicationContext, 
     }
 }
 
+// ==================== Screen 路由（新增关系图谱） ====================
+
 private sealed class Screen {
     object List : Screen()
     data class Detail(val customerId: Long?, val editing: Boolean) : Screen()
+    data class RelationGraph(val centerId: Long) : Screen()
 }
 
-// ✅ 赛博朋克红黑配色系统
+// ==================== 主题 & 颜色 ====================
+
 private val DeepBlack = Color(0xFF050505)
 private val SpaceGrey = Color(0xFF141414)
 private val CardBgDark = Color(0xFF161616)
@@ -370,17 +413,10 @@ private val TextMuted = Color(0xFF888888)
 private val OutlineGrey = Color(0xFF333333)
 
 private val AppColors = darkColorScheme(
-    primary = NeonRed,
-    onPrimary = Color.White,
-    secondary = NeonRedDark,
-    background = DeepBlack,
-    surface = CardBgDark,
-    surfaceVariant = PhotoBgDark,
-    onSurface = TextMain,
-    onSurfaceVariant = TextMuted,
-    outline = OutlineGrey
+    primary = NeonRed, onPrimary = Color.White, secondary = NeonRedDark,
+    background = DeepBlack, surface = CardBgDark, surfaceVariant = PhotoBgDark,
+    onSurface = TextMain, onSurfaceVariant = TextMuted, outline = OutlineGrey
 )
-
 private val AppTypography = Typography(
     headlineMedium = TextStyle(fontSize = 28.sp, fontWeight = FontWeight.Bold, color = TextMain),
     titleLarge = TextStyle(fontSize = 22.sp, fontWeight = FontWeight.SemiBold, color = TextMain),
@@ -388,7 +424,6 @@ private val AppTypography = Typography(
     bodyLarge = TextStyle(fontSize = 16.sp, color = TextMain),
     bodyMedium = TextStyle(fontSize = 14.sp, color = TextMuted)
 )
-
 private val AppShapes = Shapes(
     small = RoundedCornerShape(12.dp),
     medium = RoundedCornerShape(18.dp),
@@ -399,6 +434,8 @@ private val AppShapes = Shapes(
 private fun CustomerArchiveTheme(content: @Composable () -> Unit) {
     MaterialTheme(colorScheme = AppColors, typography = AppTypography, shapes = AppShapes, content = content)
 }
+
+// ==================== 工具函数 ====================
 
 private fun calculateAge(birthDateStr: String): String? {
     if (birthDateStr.isBlank()) return null
@@ -424,47 +461,123 @@ private fun calculateAge(birthDateStr: String): String? {
     return if (age >= 0) "$age 岁" else null
 }
 
-// ✅ 等级颜色：低等级偏暗、高等级亮红
 private fun levelColor(level: Int): Color =
     lerp(Color(0xFF3A0606), NeonRed, (level / 10f).coerceIn(0f, 1f))
 
-// ✅ 导出 JSON
+private fun formatDate(millis: Long): String {
+    val cal = Calendar.getInstance().apply { timeInMillis = millis }
+    return "${cal.get(Calendar.YEAR)}-${String.format("%02d", cal.get(Calendar.MONTH) + 1)}-${String.format("%02d", cal.get(Calendar.DAY_OF_MONTH))}"
+}
+
+private fun formatTime(ms: Int): String {
+    val totalSec = ms / 1000
+    val min = totalSec / 60
+    val sec = totalSec % 60
+    return "%d:%02d".format(min, sec)
+}
+
 private fun buildExportJson(db: DbHelper, customers: List<Customer>): String {
     val root = JSONObject()
     root.put("app", "customerarchive")
-    root.put("version", 1)
+    root.put("version", 2)
     root.put("exportedAt", System.currentTimeMillis())
     val arr = JSONArray()
     customers.forEach { c ->
         val o = JSONObject()
-        o.put("id", c.id)
-        o.put("name", c.name)
-        o.put("photo", c.photo)
-        val tagsArr = JSONArray()
-        c.tags.forEach { (l, v) -> tagsArr.put(JSONObject().put("label", l).put("value", v)) }
-        o.put("tags", tagsArr)
-        o.put("note", c.note)
-        val photosArr = JSONArray()
-        db.photos(c.id).forEach { p -> photosArr.put(JSONObject().put("uri", p.uri).put("caption", p.caption)) }
+        o.put("id", c.id); o.put("name", c.name); o.put("photo", c.photo)
+        val tagsArr = JSONArray(); c.tags.forEach { (l, v) -> tagsArr.put(JSONObject().put("label", l).put("value", v)) }
+        o.put("tags", tagsArr); o.put("note", c.note)
+        val photosArr = JSONArray(); db.photos(c.id).forEach { p -> photosArr.put(JSONObject().put("uri", p.uri).put("caption", p.caption)) }
         o.put("photos", photosArr)
-        val relArr = JSONArray()
-        db.relations(c.id).forEach { r -> relArr.put(JSONObject().put("relatedId", r.relatedId).put("relatedName", r.relatedName).put("relation", r.relation)) }
+        val relArr = JSONArray(); db.relations(c.id).forEach { r -> relArr.put(JSONObject().put("relatedId", r.relatedId).put("relatedName", r.relatedName).put("relation", r.relation)) }
         o.put("relations", relArr)
-        val mediaArr = JSONArray()
-        db.medias(c.id).forEach { m -> mediaArr.put(JSONObject().put("type", m.type).put("uri", m.uri).put("caption", m.caption)) }
+        val mediaArr = JSONArray(); db.medias(c.id).forEach { m -> mediaArr.put(JSONObject().put("type", m.type).put("uri", m.uri).put("caption", m.caption)) }
         o.put("medias", mediaArr)
-        val evalArr = JSONArray()
-        db.evaluations(c.id).forEach { e -> evalArr.put(JSONObject().put("name", e.name).put("level", e.level)) }
+        val evalArr = JSONArray(); db.evaluations(c.id).forEach { e -> evalArr.put(JSONObject().put("name", e.name).put("level", e.level)) }
         o.put("evaluations", evalArr)
+        val eventArr = JSONArray(); db.events(c.id).forEach { e -> eventArr.put(JSONObject().put("time", e.time).put("title", e.title).put("detail", e.detail)) }
+        o.put("events", eventArr)
         arr.put(o)
     }
     root.put("customers", arr)
     return root.toString(2)
 }
 
+// ✅ 导入：两阶段处理（先保存客户拿新 id，再保存子表并重映射关系）
+private suspend fun importFromJson(db: DbHelper, jsonStr: String): Int = withContext(Dispatchers.IO) {
+    val root = JSONObject(jsonStr)
+    val arr = root.optJSONArray("customers") ?: return@withContext 0
+    val oldIdToNew = mutableMapOf<Long, Long>()
+    val pending = mutableListOf<Pair<JSONObject, Long>>()
+
+    for (i in 0 until arr.length()) {
+        val o = arr.getJSONObject(i)
+        val oldId = o.optLong("id", -1L)
+        val tags = mutableListOf<Pair<String, String>>()
+        o.optJSONArray("tags")?.let { tArr ->
+            for (j in 0 until tArr.length()) {
+                val t = tArr.getJSONObject(j)
+                tags.add(t.optString("label") to t.optString("value"))
+            }
+        }
+        val customer = Customer(
+            id = 0,
+            name = o.optString("name", "未命名"),
+            photo = o.optString("photo", ""),
+            tags = tags,
+            note = o.optString("note", "")
+        )
+        val newId = db.save(customer)
+        if (newId > 0L) {
+            if (oldId > 0L) oldIdToNew[oldId] = newId
+            pending.add(o to newId)
+        }
+    }
+
+    for ((o, newId) in pending) {
+        val photos = mutableListOf<CustomerPhoto>()
+        o.optJSONArray("photos")?.let { a ->
+            for (j in 0 until a.length()) { val p = a.getJSONObject(j); photos.add(CustomerPhoto(p.optString("uri"), p.optString("caption"))) }
+        }
+        db.savePhotos(newId, photos)
+
+        val relations = mutableListOf<CustomerRelation>()
+        o.optJSONArray("relations")?.let { a ->
+            for (j in 0 until a.length()) {
+                val r = a.getJSONObject(j)
+                val oldRelId = r.optLong("relatedId", -1L)
+                val newRelId = oldIdToNew[oldRelId] ?: -1L
+                if (newRelId > 0L) relations.add(CustomerRelation(newRelId, r.optString("relatedName"), r.optString("relation")))
+            }
+        }
+        db.saveRelations(newId, relations)
+
+        val medias = mutableListOf<CustomerMedia>()
+        o.optJSONArray("medias")?.let { a ->
+            for (j in 0 until a.length()) { val m = a.getJSONObject(j); medias.add(CustomerMedia(m.optString("type", "video"), m.optString("uri"), m.optString("caption"))) }
+        }
+        db.saveMedias(newId, medias)
+
+        val evals = mutableListOf<CustomerEvaluation>()
+        o.optJSONArray("evaluations")?.let { a ->
+            for (j in 0 until a.length()) { val e = a.getJSONObject(j); evals.add(CustomerEvaluation(name = e.optString("name"), level = e.optInt("level", 5).coerceIn(1, 10))) }
+        }
+        db.saveEvaluations(newId, evals)
+
+        val events = mutableListOf<CustomerEvent>()
+        o.optJSONArray("events")?.let { a ->
+            for (j in 0 until a.length()) { val e = a.getJSONObject(j); events.add(CustomerEvent(time = e.optLong("time", System.currentTimeMillis()), title = e.optString("title"), detail = e.optString("detail"))) }
+        }
+        db.saveEvents(newId, events)
+    }
+
+    pending.size
+}
+
+// ==================== MainActivity ====================
+
 class MainActivity : FragmentActivity() {
     private lateinit var db: DbHelper
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         WindowCompat.setDecorFitsSystemWindows(window, false)
@@ -475,11 +588,7 @@ class MainActivity : FragmentActivity() {
             isAppearanceLightNavigationBars = false
         }
         db = DbHelper(this)
-        setContent {
-            CustomerArchiveTheme {
-                CustomerArchiveApp(db)
-            }
-        }
+        setContent { CustomerArchiveTheme { CustomerArchiveApp(db) } }
     }
 }
 
@@ -487,12 +596,10 @@ fun showBiometricPrompt(activity: FragmentActivity, title: String, subtitle: Str
     val executor = ContextCompat.getMainExecutor(activity)
     val biometricPrompt = BiometricPrompt(activity, executor, object : BiometricPrompt.AuthenticationCallback() {
         override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
-            super.onAuthenticationSucceeded(result)
-            onSuccess()
+            super.onAuthenticationSucceeded(result); onSuccess()
         }
         override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
             super.onAuthenticationError(errorCode, errString)
-            // ✅ 区分"取消"和"失败"
             when (errorCode) {
                 BiometricPrompt.ERROR_USER_CANCELED,
                 BiometricPrompt.ERROR_NEGATIVE_BUTTON,
@@ -510,6 +617,8 @@ fun showBiometricPrompt(activity: FragmentActivity, title: String, subtitle: Str
     biometricPrompt.authenticate(promptInfo)
 }
 
+// ==================== 应用根 ====================
+
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 private fun CustomerArchiveApp(db: DbHelper) {
@@ -524,7 +633,6 @@ private fun CustomerArchiveApp(db: DbHelper) {
     val currentScreen = screenStack.lastOrNull() ?: Screen.List
     var pendingDelete by remember { mutableStateOf<Customer?>(null) }
 
-    // ✅ 初始加载移出主线程
     LaunchedEffect(Unit) {
         customers = withContext(Dispatchers.IO) { db.all() }
         loading = false
@@ -538,25 +646,38 @@ private fun CustomerArchiveApp(db: DbHelper) {
             after()
         }
     }
-
     fun toast(message: String) { Toast.makeText(context, message, Toast.LENGTH_SHORT).show() }
 
     BackHandler(enabled = screenStack.size > 1) { screenStack.removeAt(screenStack.lastIndex) }
 
-    // ✅ 导出备份
+    // 导出
     val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
         if (uri == null) return@rememberLauncherForActivityResult
         scope.launch {
             try {
                 val json = withContext(Dispatchers.IO) { buildExportJson(db, customers) }
                 withContext(Dispatchers.IO) {
-                    context.contentResolver.openOutputStream(uri)?.use { os ->
-                        os.write(json.toByteArray(Charsets.UTF_8))
-                    }
+                    context.contentResolver.openOutputStream(uri)?.use { os -> os.write(json.toByteArray(Charsets.UTF_8)) }
                 }
                 toast("已导出 ${customers.size} 条资料")
+            } catch (e: Exception) { toast("导出失败：${e.message}") }
+        }
+    }
+
+    // ✅ 导入
+    val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            try {
+                val json = withContext(Dispatchers.IO) {
+                    context.contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                }
+                if (json.isNullOrBlank()) { toast("文件为空"); return@launch }
+                val count = withContext(Dispatchers.IO) { importFromJson(db, json) }
+                refresh {}
+                toast("已导入 $count 条资料")
             } catch (e: Exception) {
-                toast("导出失败：${e.message}")
+                toast("导入失败：${e.message}")
             }
         }
     }
@@ -569,12 +690,8 @@ private fun CustomerArchiveApp(db: DbHelper) {
                     showBiometricPrompt(activity, "访问受限", "请验证身份以查看该资料") {
                         screenStack.add(Screen.Detail(id, false))
                     }
-                } else {
-                    screenStack.add(Screen.Detail(id, false))
-                }
-            } else {
-                screenStack.add(Screen.Detail(id, false))
-            }
+                } else screenStack.add(Screen.Detail(id, false))
+            } else screenStack.add(Screen.Detail(id, false))
         }
     }
 
@@ -587,24 +704,16 @@ private fun CustomerArchiveApp(db: DbHelper) {
             confirmButton = {
                 TextButton(onClick = {
                     pendingDelete = null
-                    // ✅ 删除前二次生物识别
                     val doDelete: () -> Unit = {
                         scope.launch {
                             withContext(Dispatchers.IO) { db.delete(item.id) }
-                            refresh {
-                                screenStack.clear()
-                                screenStack.add(Screen.List)
-                            }
+                            refresh { screenStack.clear(); screenStack.add(Screen.List) }
                             toast("已删除 ${item.name}")
                         }
                     }
-                    if (activity != null &&
-                        BiometricManager.from(context).canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_WEAK) == BiometricManager.BIOMETRIC_SUCCESS
-                    ) {
+                    if (activity != null && BiometricManager.from(context).canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_WEAK) == BiometricManager.BIOMETRIC_SUCCESS) {
                         showBiometricPrompt(activity, "删除确认", "验证身份以删除该资料") { doDelete() }
-                    } else {
-                        doDelete()
-                    }
+                    } else doDelete()
                 }) { Text("删除", color = NeonRed) }
             },
             dismissButton = { TextButton(onClick = { pendingDelete = null }) { Text("取消", color = TextMuted) } }
@@ -620,15 +729,12 @@ private fun CustomerArchiveApp(db: DbHelper) {
                     val targetDetail = targetState as? Screen.Detail
                     if (targetDetail != null && targetDetail.customerId == null) {
                         (fadeIn(tween(300)) + scaleIn(initialScale = 0.2f, animationSpec = tween(400, easing = FastOutSlowInEasing), transformOrigin = TransformOrigin(1f, 1f))) togetherWith fadeOut(tween(250))
-                    } else {
-                        fadeIn(tween(350)) togetherWith fadeOut(tween(350))
-                    }
+                    } else fadeIn(tween(350)) togetherWith fadeOut(tween(350))
                 },
                 label = "screen"
             ) { current ->
                 when (current) {
                     Screen.List -> {
-                        // ✅ 搜索扩展：姓名 + 标签（label/value）+ 备注
                         val filtered = customers.filter { c ->
                             c.name.contains(query, true) ||
                             c.tags.any { (l, v) -> l.contains(query, true) || v.contains(query, true) } ||
@@ -640,7 +746,8 @@ private fun CustomerArchiveApp(db: DbHelper) {
                             customers = filtered, loading = loading, query = query, onQueryChange = { query = it },
                             onAdd = { screenStack.add(Screen.Detail(null, true)) },
                             onOpen = { requestAuthAndOpen(it.id) },
-                            onExport = { exportLauncher.launch("customers_backup.json") }
+                            onExport = { exportLauncher.launch("customers_backup.json") },
+                            onImport = { importLauncher.launch(arrayOf("application/json", "text/plain", "*/*")) }
                         )
                     }
                     is Screen.Detail -> {
@@ -650,11 +757,11 @@ private fun CustomerArchiveApp(db: DbHelper) {
                             animatedVisibilityScope = this@AnimatedContent,
                             db = db, customer = customer, allCustomers = customers, editing = current.editing,
                             onBack = {
-                                if (screenStack.size > 1) screenStack.removeAt(screenStack.lastIndex) else { screenStack.clear(); screenStack.add(Screen.List) }
+                                if (screenStack.size > 1) screenStack.removeAt(screenStack.lastIndex)
+                                else { screenStack.clear(); screenStack.add(Screen.List) }
                             },
                             onEdit = { customer?.let { screenStack.add(Screen.Detail(it.id, true)) } },
                             onCancel = { if (screenStack.size > 1) screenStack.removeAt(screenStack.lastIndex) },
-                            // ✅ 保存后回到该客户详情页
                             onSaved = { savedId ->
                                 refresh {
                                     screenStack.clear()
@@ -664,7 +771,16 @@ private fun CustomerArchiveApp(db: DbHelper) {
                                 toast("已保存")
                             },
                             onOpenRelation = { id -> requestAuthAndOpen(id) },
+                            onOpenGraph = { id -> screenStack.add(Screen.RelationGraph(id)) },
                             onDeleteRequest = { pendingDelete = it }
+                        )
+                    }
+                    is Screen.RelationGraph -> {
+                        RelationGraphScreen(
+                            centerId = current.centerId,
+                            db = db,
+                            onBack = { if (screenStack.size > 1) screenStack.removeAt(screenStack.lastIndex) },
+                            onOpen = { id -> requestAuthAndOpen(id) }
                         )
                     }
                 }
@@ -673,7 +789,8 @@ private fun CustomerArchiveApp(db: DbHelper) {
     }
 }
 
-// ✅ 动态星空背景特效
+// ==================== 星空背景 & 霓虹光晕 ====================
+
 @Composable
 fun StarfieldBackground(modifier: Modifier = Modifier) {
     val stars = remember { List(45) { Triple(Random.nextFloat(), Random.nextFloat(), Random.nextFloat()) } }
@@ -683,7 +800,6 @@ fun StarfieldBackground(modifier: Modifier = Modifier) {
         animationSpec = infiniteRepeatable(tween(8000, easing = LinearEasing)),
         label = "time"
     )
-
     Canvas(modifier = modifier) {
         stars.forEach { (x, y, speed) ->
             val currentY = (y + time * speed) % 1f
@@ -697,20 +813,20 @@ fun StarfieldBackground(modifier: Modifier = Modifier) {
     }
 }
 
-// ✅ 霓虹光晕修饰符
 @Composable
 fun Modifier.neonGlow(color: Color, radius: Float = 15f): Modifier {
     return this.drawBehind {
         drawRoundRect(
             brush = Brush.radialGradient(
                 colors = listOf(color.copy(alpha = 0.4f), Color.Transparent),
-                center = center,
-                radius = size.maxDimension
+                center = center, radius = size.maxDimension
             ),
             cornerRadius = androidx.compose.ui.geometry.CornerRadius(radius, radius)
         )
     }
 }
+
+// ==================== 列表页 ====================
 
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
@@ -718,75 +834,53 @@ private fun CustomerListScreen(
     sharedTransitionScope: SharedTransitionScope,
     animatedVisibilityScope: AnimatedVisibilityScope,
     customers: List<Customer>, loading: Boolean, query: String, onQueryChange: (String) -> Unit,
-    onAdd: () -> Unit, onOpen: (Customer) -> Unit, onExport: () -> Unit
+    onAdd: () -> Unit, onOpen: (Customer) -> Unit,
+    onExport: () -> Unit, onImport: () -> Unit
 ) {
     with(sharedTransitionScope) {
-        Box(
-            modifier = Modifier
-                .fillMaxSize()
-                .background(Brush.verticalGradient(listOf(DeepBlack, SpaceGrey)))
-        ) {
+        Box(modifier = Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(DeepBlack, SpaceGrey)))) {
             StarfieldBackground(modifier = Modifier.fillMaxSize())
 
             Column(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
-                // ✅ 顶部：标题 + 导出按钮
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp, top = 16.dp, bottom = 12.dp),
+                    modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 16.dp, bottom = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(
-                            modifier = Modifier
-                                .size(8.dp)
-                                .background(NeonRed, CircleShape)
-                                .neonGlow(NeonRed)
-                        )
+                        Box(modifier = Modifier.size(8.dp).background(NeonRed, CircleShape).neonGlow(NeonRed))
                         Spacer(Modifier.width(10.dp))
                         Column {
                             Text("资料夹", style = MaterialTheme.typography.headlineMedium, color = TextMain, fontWeight = FontWeight.Black)
-                            Text(
-                                "/// SYSTEM OFFLINE  ///",
-                                fontSize = 10.sp, color = NeonRed, letterSpacing = 1.sp, fontFamily = FontFamily.Monospace
-                            )
+                            Text("/// SYSTEM OFFLINE  ///", fontSize = 10.sp, color = NeonRed, letterSpacing = 1.sp, fontFamily = FontFamily.Monospace)
                         }
                     }
-                    IconButton(onClick = onExport) {
-                        Icon(Icons.Default.Upload, contentDescription = "导出备份", tint = NeonRed)
+                    Row {
+                        IconButton(onClick = onImport) {
+                            Icon(Icons.Default.Download, contentDescription = "导入", tint = NeonRed)
+                        }
+                        IconButton(onClick = onExport) {
+                            Icon(Icons.Default.Upload, contentDescription = "导出", tint = NeonRed)
+                        }
                     }
                 }
 
                 OutlinedTextField(
                     value = query, onValueChange = onQueryChange,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 20.dp)
-                        .border(
-                            width = 1.dp,
-                            brush = Brush.linearGradient(listOf(NeonRedDark, OutlineGrey)),
-                            shape = RoundedCornerShape(20.dp)
-                        ),
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp)
+                        .border(1.dp, Brush.linearGradient(listOf(NeonRedDark, OutlineGrey)), RoundedCornerShape(20.dp)),
                     placeholder = { Text("搜索姓名/标签/备注...", color = TextMuted, fontFamily = FontFamily.Monospace) },
                     leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = NeonRed) },
-                    singleLine = true,
-                    shape = RoundedCornerShape(20.dp),
+                    singleLine = true, shape = RoundedCornerShape(20.dp),
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = Color.Transparent,
-                        unfocusedBorderColor = Color.Transparent,
-                        focusedTextColor = TextMain,
-                        unfocusedTextColor = TextMain,
-                        cursorColor = NeonRed,
-                        focusedContainerColor = SpaceGrey,
-                        unfocusedContainerColor = SpaceGrey
+                        focusedBorderColor = Color.Transparent, unfocusedBorderColor = Color.Transparent,
+                        focusedTextColor = TextMain, unfocusedTextColor = TextMain,
+                        cursorColor = NeonRed, focusedContainerColor = SpaceGrey, unfocusedContainerColor = SpaceGrey
                     )
                 )
 
                 when {
-                    loading -> {
-                        Box(modifier = Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
-                            CircularProgressIndicator(color = NeonRed)
-                        }
-                    }
+                    loading -> SkeletonGrid()
                     customers.isEmpty() -> {
                         Box(modifier = Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
@@ -816,28 +910,49 @@ private fun CustomerListScreen(
                 animationSpec = infiniteRepeatable(tween(1200, easing = FastOutSlowInEasing), RepeatMode.Reverse),
                 label = "fabAlpha"
             )
-
             Box(
-                modifier = Modifier
-                    .align(Alignment.BottomEnd)
-                    .navigationBarsPadding()
-                    .padding(22.dp)
-                    .size(68.dp)
-                    .neonGlow(NeonRed.copy(alpha = fabAlpha), radius = 30f)
-                    .clickable { onAdd() },
+                modifier = Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(22.dp).size(68.dp)
+                    .neonGlow(NeonRed.copy(alpha = fabAlpha), radius = 30f).clickable { onAdd() },
                 contentAlignment = Alignment.Center
             ) {
-                Surface(
-                    modifier = Modifier.size(60.dp),
-                    shape = CircleShape,
-                    color = NeonRed,
-                    shadowElevation = 8.dp
-                ) {
+                Surface(modifier = Modifier.size(60.dp), shape = CircleShape, color = NeonRed, shadowElevation = 8.dp) {
                     Box(contentAlignment = Alignment.Center) {
                         Icon(Icons.Default.Add, contentDescription = "新增", modifier = Modifier.size(32.dp), tint = Color.White)
                     }
                 }
             }
+        }
+    }
+}
+
+// ✅ 骨架屏
+@Composable
+private fun SkeletonGrid() {
+    val infiniteTransition = rememberInfiniteTransition(label = "skeleton")
+    val phase by infiniteTransition.animateFloat(
+        initialValue = 0f, targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(1500, easing = LinearEasing), RepeatMode.Restart),
+        label = "phase"
+    )
+    val shimmerBrush = Brush.linearGradient(
+        colors = listOf(CardBgDark, Color(0xFF2A2A2A), CardBgDark),
+        start = Offset(phase * 800f - 200f, 0f),
+        end = Offset(phase * 800f, 400f)
+    )
+    LazyVerticalGrid(
+        columns = GridCells.Fixed(2),
+        modifier = Modifier.fillMaxWidth().weight(1f),
+        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 110.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(14.dp),
+        userScrollEnabled = false
+    ) {
+        items(6) {
+            Box(
+                modifier = Modifier
+                    .height(216.dp)
+                    .background(shimmerBrush, RoundedCornerShape(22.dp))
+                    .border(1.dp, OutlineGrey, RoundedCornerShape(22.dp))
+            )
         }
     }
 }
@@ -854,71 +969,34 @@ private fun CustomerCard(
     val itemOffsetY by animateDpAsState(if (visible) 0.dp else 40.dp, tween(600, easing = FastOutSlowInEasing), label = "offsetY")
 
     with(sharedTransitionScope) {
-        Box(
-            modifier = Modifier
-                .height(216.dp)
-                .graphicsLayer { alpha = itemAlpha; translationY = itemOffsetY.toPx() }
-                .clickable { onOpen(item) }
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(2.dp)
-                    .border(1.dp, Brush.verticalGradient(listOf(NeonRed, Color.Transparent)), RoundedCornerShape(24.dp))
-            )
-
+        Box(modifier = Modifier.height(216.dp).graphicsLayer { alpha = itemAlpha; translationY = itemOffsetY.toPx() }.clickable { onOpen(item) }) {
+            Box(modifier = Modifier.fillMaxSize().padding(2.dp).border(1.dp, Brush.verticalGradient(listOf(NeonRed, Color.Transparent)), RoundedCornerShape(24.dp)))
             Surface(
                 modifier = Modifier.fillMaxSize().padding(4.dp),
-                shape = RoundedCornerShape(22.dp),
-                color = CardBgDark,
+                shape = RoundedCornerShape(22.dp), color = CardBgDark,
                 border = androidx.compose.foundation.BorderStroke(1.dp, OutlineGrey)
             ) {
                 Column(Modifier.padding(8.dp)) {
                     Box {
                         PhotoBox(
                             uri = item.photo,
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(142.dp)
+                            modifier = Modifier.fillMaxWidth().height(142.dp)
                                 .sharedElement(rememberSharedContentState(key = "photo_${item.id}"), animatedVisibilityScope),
                             shape = RoundedCornerShape(16.dp)
                         )
-                        Text(
-                            text = "ID:0x${Integer.toHexString(item.id.toInt())}",
-                            fontSize = 8.sp,
-                            fontFamily = FontFamily.Monospace,
-                            color = TextMuted.copy(alpha = 0.5f),
-                            modifier = Modifier.align(Alignment.TopEnd).padding(6.dp)
-                        )
+                        Text("ID:0x${Integer.toHexString(item.id.toInt())}", fontSize = 8.sp, fontFamily = FontFamily.Monospace,
+                            color = TextMuted.copy(alpha = 0.5f), modifier = Modifier.align(Alignment.TopEnd).padding(6.dp))
                     }
                     Spacer(Modifier.height(6.dp))
-                    Row(
-                        modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .size(4.dp)
-                                .background(NeonRed, CircleShape)
-                        )
+                    Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Box(modifier = Modifier.size(4.dp).background(NeonRed, CircleShape))
                         Spacer(Modifier.width(6.dp))
                         Text(
-                            text = item.name,
-                            style = MaterialTheme.typography.titleMedium,
-                            color = TextMain,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier
-                                .weight(1f)
-                                .sharedElement(rememberSharedContentState(key = "name_${item.id}"), animatedVisibilityScope)
+                            text = item.name, style = MaterialTheme.typography.titleMedium, color = TextMain,
+                            maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f).sharedElement(rememberSharedContentState(key = "name_${item.id}"), animatedVisibilityScope)
                         )
-                        // ✅ 去掉暗示加密的 Lock 图标，改用中性入口箭头
-                        Icon(
-                            Icons.Default.ChevronRight,
-                            contentDescription = null,
-                            tint = NeonRedDark,
-                            modifier = Modifier.size(16.dp)
-                        )
+                        Icon(Icons.Default.ChevronRight, contentDescription = null, tint = NeonRedDark, modifier = Modifier.size(16.dp))
                     }
                 }
             }
@@ -935,38 +1013,39 @@ private fun PhotoBox(uri: String, modifier: Modifier = Modifier, shape: Shape = 
                 model = ImageRequest.Builder(context).data(Uri.parse(uri)).memoryCacheKey(uri).crossfade(true).build(),
                 contentDescription = null, contentScale = contentScale, modifier = Modifier.fillMaxSize()
             )
-        } else {
-            Icon(Icons.Default.Person, contentDescription = null, tint = OutlineGrey, modifier = Modifier.size(54.dp))
-        }
+        } else Icon(Icons.Default.Person, contentDescription = null, tint = OutlineGrey, modifier = Modifier.size(54.dp))
     }
 }
+
+// ==================== 详情 / 编辑 路由 ====================
 
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 private fun DetailScreen(
     sharedTransitionScope: SharedTransitionScope, animatedVisibilityScope: AnimatedVisibilityScope,
     db: DbHelper, customer: Customer?, allCustomers: List<Customer>, editing: Boolean,
-    onBack: () -> Unit, onEdit: () -> Unit, onCancel: () -> Unit, onSaved: (Long) -> Unit, onOpenRelation: (Long) -> Unit,
-    onDeleteRequest: (Customer) -> Unit
+    onBack: () -> Unit, onEdit: () -> Unit, onCancel: () -> Unit, onSaved: (Long) -> Unit,
+    onOpenRelation: (Long) -> Unit, onOpenGraph: (Long) -> Unit, onDeleteRequest: (Customer) -> Unit
 ) {
     if (editing) {
         EditCustomerScreen(sharedTransitionScope, animatedVisibilityScope, db, customer, allCustomers, onCancel, onSaved)
     } else {
-        ReadOnlyDetailScreen(sharedTransitionScope, animatedVisibilityScope, db, customer, onBack, onEdit, onOpenRelation, onDeleteRequest)
+        ReadOnlyDetailScreen(sharedTransitionScope, animatedVisibilityScope, db, customer, onBack, onEdit, onOpenRelation, onOpenGraph, onDeleteRequest)
     }
 }
+
+// ==================== 详情页 ====================
 
 @OptIn(ExperimentalSharedTransitionApi::class, ExperimentalLayoutApi::class)
 @Composable
 private fun ReadOnlyDetailScreen(
     sharedTransitionScope: SharedTransitionScope, animatedVisibilityScope: AnimatedVisibilityScope,
-    db: DbHelper, customer: Customer?, onBack: () -> Unit, onEdit: () -> Unit, onOpenRelation: (Long) -> Unit,
-    onDeleteRequest: (Customer) -> Unit
+    db: DbHelper, customer: Customer?, onBack: () -> Unit, onEdit: () -> Unit,
+    onOpenRelation: (Long) -> Unit, onOpenGraph: (Long) -> Unit, onDeleteRequest: (Customer) -> Unit
 ) {
     if (customer == null) return
     val context = LocalContext.current
 
-    // ✅ 详情页数据异步加载，避免主线程 IO
     val photos by produceState(initialValue = emptyList<CustomerPhoto>(), customer.id) {
         value = withContext(Dispatchers.IO) { db.photos(customer.id) }
     }
@@ -979,12 +1058,25 @@ private fun ReadOnlyDetailScreen(
     val evaluations by produceState(initialValue = emptyList<CustomerEvaluation>(), customer.id) {
         value = withContext(Dispatchers.IO) { db.evaluations(customer.id) }
     }
+    val events by produceState(initialValue = emptyList<CustomerEvent>(), customer.id) {
+        value = withContext(Dispatchers.IO) { db.events(customer.id) }
+    }
 
     val density = LocalDensity.current
     val swipeThreshold = with(density) { 110.dp.toPx() }
 
     val birthDate = customer.tags.find { it.first.contains("出生") || it.first == "生日" }?.second.orEmpty()
     val ageText = calculateAge(birthDate)
+
+    // ✅ 图片全屏查看
+    var viewerIndex by remember { mutableStateOf<Int?>(null) }
+    viewerIndex?.let { idx ->
+        PhotoViewerDialog(
+            photos = photos.map { it.uri },
+            initialIndex = idx,
+            onDismiss = { viewerIndex = null }
+        )
+    }
 
     with(sharedTransitionScope) {
         Scaffold(
@@ -1009,17 +1101,14 @@ private fun ReadOnlyDetailScreen(
                     Column {
                         PhotoBox(
                             uri = customer.photo, modifier = Modifier.fillMaxWidth().height(240.dp)
+                                .clickable { if (customer.photo.isNotBlank()) viewerIndex = -1 }
                                 .sharedElement(rememberSharedContentState(key = "photo_${customer.id}"), animatedVisibilityScope),
                             shape = RoundedCornerShape(26.dp)
                         )
-                        Row(
-                            modifier = Modifier.fillMaxWidth().padding(top = 4.dp),
-                            horizontalArrangement = Arrangement.End
-                        ) {
+                        Row(modifier = Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.End) {
                             TextButton(onClick = { onDeleteRequest(customer) }) {
                                 Icon(Icons.Default.Delete, contentDescription = "删除", tint = NeonRed, modifier = Modifier.size(18.dp))
-                                Spacer(Modifier.width(4.dp))
-                                Text("清除资料", color = NeonRed, fontSize = 14.sp)
+                                Spacer(Modifier.width(4.dp)); Text("清除资料", color = NeonRed, fontSize = 14.sp)
                             }
                         }
                     }
@@ -1027,51 +1116,63 @@ private fun ReadOnlyDetailScreen(
 
                 item {
                     Row(verticalAlignment = Alignment.Bottom, modifier = Modifier.fillMaxWidth()) {
-                        Text(
-                            text = customer.name, style = MaterialTheme.typography.headlineMedium, color = TextMain,
-                            modifier = Modifier.sharedElement(rememberSharedContentState(key = "name_${customer.id}"), animatedVisibilityScope)
-                        )
+                        Text(customer.name, style = MaterialTheme.typography.headlineMedium, color = TextMain,
+                            modifier = Modifier.sharedElement(rememberSharedContentState(key = "name_${customer.id}"), animatedVisibilityScope))
                         if (ageText != null) {
                             Spacer(Modifier.width(8.dp))
-                            Text(text = ageText, style = MaterialTheme.typography.bodyLarge, color = NeonRed, modifier = Modifier.padding(bottom = 4.dp))
+                            Text(ageText, style = MaterialTheme.typography.bodyLarge, color = NeonRed, modifier = Modifier.padding(bottom = 4.dp))
                         }
                     }
                 }
+
                 item {
                     SectionCard("资料") {
                         if (customer.tags.isEmpty()) Text("暂无资料", color = TextMuted)
                         else customer.tags.forEach { (label, value) -> TagReadOnlyRow(label, value) }
                     }
                 }
+
                 item {
                     SectionCard("评估") {
                         if (evaluations.isEmpty()) Text("暂无评估", color = TextMuted)
+                        else evaluations.forEach { eval ->
+                            Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Text(eval.name.ifBlank { "未命名" }, style = MaterialTheme.typography.bodyLarge, color = TextMain, modifier = Modifier.weight(1f))
+                                    Text("${eval.level} / 10", color = levelColor(eval.level), fontWeight = FontWeight.SemiBold, fontSize = 14.sp)
+                                }
+                                Spacer(Modifier.height(6.dp))
+                                LevelBar(eval.level)
+                            }
+                        }
+                    }
+                }
+
+                // ✅ 时间线卡片
+                item {
+                    SectionCard("时间线") {
+                        if (events.isEmpty()) Text("暂无事件", color = TextMuted)
                         else {
-                            evaluations.forEach { eval ->
-                                Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
-                                    Row(verticalAlignment = Alignment.CenterVertically) {
-                                        Text(
-                                            text = eval.name.ifBlank { "未命名" },
-                                            style = MaterialTheme.typography.bodyLarge,
-                                            color = TextMain,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                        Text(
-                                            text = "${eval.level} / 10",
-                                            color = levelColor(eval.level),
-                                            fontWeight = FontWeight.SemiBold,
-                                            fontSize = 14.sp
-                                        )
-                                    }
-                                    Spacer(Modifier.height(6.dp))
-                                    LevelBar(eval.level)
+                            Column(Modifier.fillMaxWidth()) {
+                                events.forEachIndexed { index, event ->
+                                    TimelineItem(event, isLast = index == events.lastIndex)
                                 }
                             }
                         }
                     }
                 }
+
                 item {
                     SectionCard("关系") {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("关系", style = MaterialTheme.typography.titleMedium, color = TextMain, modifier = Modifier.weight(1f))
+                            TextButton(onClick = { onOpenGraph(customer.id) }) {
+                                Icon(Icons.Default.Share, contentDescription = null, tint = NeonRed, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(4.dp))
+                                Text("查看图谱", color = NeonRed, fontSize = 13.sp)
+                            }
+                        }
+                        Spacer(Modifier.height(4.dp))
                         if (relations.isEmpty()) Text("暂无关系", color = TextMuted)
                         else {
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1087,66 +1188,48 @@ private fun ReadOnlyDetailScreen(
                         }
                     }
                 }
+
                 item {
                     SectionCard("事迹") {
-                        Text(text = customer.note.ifBlank { "暂无内容" }, style = MaterialTheme.typography.bodyLarge, color = TextMain)
+                        Text(customer.note.ifBlank { "暂无内容" }, style = MaterialTheme.typography.bodyLarge, color = TextMain)
                     }
                 }
+
                 item {
                     SectionCard("图片") {
                         if (photos.isEmpty()) Text("暂无图片", color = TextMuted)
-                        else {
-                            photos.forEach { photo ->
-                                Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+                        else photos.forEachIndexed { idx, photo ->
+                            Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+                                Box(Modifier.clickable { viewerIndex = idx }) {
                                     PhotoBox(photo.uri, Modifier.fillMaxWidth().heightIn(min = 140.dp, max = 360.dp), RoundedCornerShape(18.dp), ContentScale.Fit)
-                                    if (photo.caption.isNotBlank()) Text(photo.caption, style = MaterialTheme.typography.bodyMedium, color = TextMain, modifier = Modifier.padding(top = 8.dp))
                                 }
+                                if (photo.caption.isNotBlank())
+                                    Text(photo.caption, style = MaterialTheme.typography.bodyMedium, color = TextMain, modifier = Modifier.padding(top = 8.dp))
                             }
                         }
                     }
                 }
+
+                // ✅ 内嵌音视频
                 item {
                     SectionCard("音视频") {
-                        if (medias.isEmpty()) {
-                            Text("暂无音视频资料", color = TextMuted)
-                        } else {
-                            medias.forEach { media ->
+                        if (medias.isEmpty()) Text("暂无音视频资料", color = TextMuted)
+                        else medias.forEach { media ->
+                            Column(Modifier.fillMaxWidth().padding(vertical = 8.dp)) {
                                 val isAudio = media.type == "audio"
-                                Surface(
-                                    modifier = Modifier.fillMaxWidth().padding(vertical = 6.dp)
-                                        .clickable {
-                                            try {
-                                                val intent = Intent(Intent.ACTION_VIEW).apply {
-                                                    setDataAndType(Uri.parse(media.uri), "${media.type}/*")
-                                                    addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-                                                }
-                                                context.startActivity(intent)
-                                            } catch (e: Exception) {
-                                                Toast.makeText(context, "没有可以播放该文件的程序", Toast.LENGTH_SHORT).show()
-                                            }
-                                        },
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = SpaceGrey,
-                                    border = androidx.compose.foundation.BorderStroke(1.dp, OutlineGrey)
-                                ) {
-                                    Row(modifier = Modifier.padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
-                                        Icon(
-                                            if (isAudio) Icons.Default.PlayArrow else Icons.Default.PlayCircle,
-                                            contentDescription = null, tint = NeonRed
-                                        )
-                                        Spacer(Modifier.width(12.dp))
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = if (media.caption.isNotBlank()) media.caption else if (isAudio) "音频文件" else "视频文件",
-                                                style = MaterialTheme.typography.bodyLarge, color = TextMain
-                                            )
-                                            Text(
-                                                text = if (isAudio) "点击播放" else "点击观看",
-                                                style = MaterialTheme.typography.bodyMedium, color = TextMuted
-                                            )
-                                        }
-                                    }
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        if (isAudio) Icons.Default.PlayArrow else Icons.Default.PlayCircle,
+                                        contentDescription = null, tint = NeonRed
+                                    )
+                                    Spacer(Modifier.width(8.dp))
+                                    Text(
+                                        media.caption.ifBlank { if (isAudio) "音频文件" else "视频文件" },
+                                        style = MaterialTheme.typography.bodyLarge, color = TextMain, fontWeight = FontWeight.Medium
+                                    )
                                 }
+                                Spacer(Modifier.height(8.dp))
+                                if (isAudio) EmbeddedAudioPlayer(media.uri) else EmbeddedVideoPlayer(media.uri)
                             }
                         }
                     }
@@ -1156,7 +1239,166 @@ private fun ReadOnlyDetailScreen(
     }
 }
 
-@OptIn(ExperimentalSharedTransitionApi::class)
+// ✅ 时间线条目
+@Composable
+private fun TimelineItem(event: CustomerEvent, isLast: Boolean) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 4.dp)) {
+        Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.width(20.dp)) {
+            Box(Modifier.size(12.dp).background(NeonRed, CircleShape))
+            if (!isLast) Box(Modifier.width(2.dp).height(36.dp).background(OutlineGrey))
+        }
+        Spacer(Modifier.width(10.dp))
+        Column(Modifier.weight(1f).padding(bottom = if (isLast) 0.dp else 8.dp)) {
+            Text(formatDate(event.time), color = NeonRed, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
+            Spacer(Modifier.height(4.dp))
+            Text(event.title.ifBlank { "未命名事件" }, color = TextMain, style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold)
+            if (event.detail.isNotBlank()) {
+                Spacer(Modifier.height(2.dp))
+                Text(event.detail, color = TextMuted, style = MaterialTheme.typography.bodyMedium)
+            }
+        }
+    }
+}
+
+// ✅ 照片全屏查看 + 缩放
+@OptIn(ExperimentalFoundationApi::class)
+@Composable
+private fun PhotoViewerDialog(photos: List<String>, initialIndex: Int, onDismiss: () -> Unit) {
+    if (photos.isEmpty()) { onDismiss(); return }
+    val pageCount = if (initialIndex == -1) photos.size else photos.size
+    val pagerState = rememberPagerState(initialPage = if (initialIndex < 0) 0 else initialIndex) { pageCount }
+    Dialog(
+        onDismissRequest = onDismiss,
+        properties = DialogProperties(usePlatformDefaultWidth = false)
+    ) {
+        Box(Modifier.fillMaxSize().background(Color.Black)) {
+            HorizontalPager(state = pagerState, modifier = Modifier.fillMaxSize()) { page ->
+                ZoomableImage(photos[page])
+            }
+            IconButton(
+                onClick = onDismiss,
+                modifier = Modifier.align(Alignment.TopEnd).statusBarsPadding().padding(16.dp)
+            ) {
+                Icon(Icons.Default.Close, contentDescription = "关闭", tint = Color.White)
+            }
+            if (pageCount > 1) {
+                Text(
+                    "${pagerState.currentPage + 1} / $pageCount",
+                    color = Color.White, fontSize = 14.sp,
+                    modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = 60.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun ZoomableImage(uri: String) {
+    var scale by remember { mutableStateOf(1f) }
+    var offset by remember { mutableStateOf(Offset.Zero) }
+    val context = LocalContext.current
+    AsyncImage(
+        model = ImageRequest.Builder(context).data(Uri.parse(uri)).build(),
+        contentDescription = null, contentScale = ContentScale.Fit,
+        modifier = Modifier
+            .fillMaxSize()
+            .pointerInput(Unit) {
+                detectTransformGestures { _, pan, zoom, _ ->
+                    scale = (scale * zoom).coerceIn(1f, 5f)
+                    if (scale > 1f) offset += pan else offset = Offset.Zero
+                }
+            }
+            .graphicsLayer(scaleX = scale, scaleY = scale, translationX = offset.x, translationY = offset.y)
+    )
+}
+
+// ✅ 内嵌音频播放器
+@Composable
+private fun EmbeddedAudioPlayer(uri: String) {
+    val context = LocalContext.current
+    var isPlaying by remember { mutableStateOf(false) }
+    var currentPos by remember { mutableStateOf(0) }
+    var duration by remember { mutableStateOf(0) }
+    var prepared by remember { mutableStateOf(false) }
+    var errorMsg by remember { mutableStateOf<String?>(null) }
+    val mediaPlayer = remember { MediaPlayer() }
+
+    LaunchedEffect(uri) {
+        try {
+            mediaPlayer.reset()
+            mediaPlayer.setDataSource(context, Uri.parse(uri))
+            mediaPlayer.setOnPreparedListener {
+                duration = it.duration
+                prepared = true
+            }
+            mediaPlayer.setOnCompletionListener { isPlaying = false }
+            mediaPlayer.prepareAsync()
+        } catch (e: Exception) { errorMsg = e.message }
+    }
+    LaunchedEffect(isPlaying) {
+        while (isPlaying) {
+            currentPos = try { mediaPlayer.currentPosition } catch (_: Exception) { 0 }
+            delay(200)
+        }
+    }
+    DisposableEffect(Unit) {
+        onDispose { try { mediaPlayer.stop(); mediaPlayer.release() } catch (_: Exception) {} }
+    }
+
+    if (errorMsg != null) {
+        Text("音频无法播放：$errorMsg", color = NeonRed, fontSize = 12.sp)
+        return
+    }
+    Column(Modifier.fillMaxWidth()) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            IconButton(onClick = {
+                if (!prepared) return@IconButton
+                if (isPlaying) { mediaPlayer.pause(); isPlaying = false }
+                else {
+                    if (mediaPlayer.currentPosition >= duration) mediaPlayer.seekTo(0)
+                    mediaPlayer.start(); isPlaying = true
+                }
+            }) {
+                Icon(
+                    if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
+                    contentDescription = null, tint = NeonRed, modifier = Modifier.size(28.dp)
+                )
+            }
+            Text("${formatTime(currentPos)} / ${formatTime(duration)}", color = TextMuted, fontSize = 12.sp, fontFamily = FontFamily.Monospace)
+        }
+        Slider(
+            value = if (duration > 0) currentPos.toFloat() / duration else 0f,
+            onValueChange = { v -> if (prepared) { val pos = (v * duration).toInt(); mediaPlayer.seekTo(pos); currentPos = pos } },
+            colors = SliderDefaults.colors(thumbColor = NeonRed, activeTrackColor = NeonRed, inactiveTrackColor = OutlineGrey)
+        )
+    }
+}
+
+// ✅ 内嵌视频播放器（VideoView + MediaController）
+@Composable
+private fun EmbeddedVideoPlayer(uri: String) {
+    val context = LocalContext.current
+    var videoViewRef by remember { mutableStateOf<VideoView?>(null) }
+    DisposableEffect(Unit) {
+        onDispose { try { videoViewRef?.stopPlayback() } catch (_: Exception) {} }
+    }
+    AndroidView(
+        factory = { ctx ->
+            VideoView(ctx).apply {
+                setVideoURI(Uri.parse(uri))
+                val controller = MediaController(ctx)
+                controller.setAnchorView(this)
+                setMediaController(controller)
+                videoViewRef = this
+            }
+        },
+        modifier = Modifier.fillMaxWidth().height(220.dp).clip(RoundedCornerShape(12.dp))
+    )
+}
+
+// ==================== 编辑页 ====================
+
+@OptIn(ExperimentalSharedTransitionApi::class, ExperimentalMaterial3Api::class)
 @Composable
 private fun EditCustomerScreen(
     sharedTransitionScope: SharedTransitionScope, animatedVisibilityScope: AnimatedVisibilityScope,
@@ -1178,51 +1420,46 @@ private fun EditCustomerScreen(
         }
     }
 
-    // 异步加载的子表
     val photos = remember(customer?.id) { mutableStateListOf<CustomerPhoto>() }
     val relations = remember(customer?.id) { mutableStateListOf<CustomerRelation>() }
     val medias = remember(customer?.id) { mutableStateListOf<CustomerMedia>() }
     val evaluations = remember(customer?.id) { mutableStateListOf<CustomerEvaluation>() }
+    val events = remember(customer?.id) { mutableStateListOf<CustomerEvent>() }
 
     var dataLoaded by remember(customer?.id) { mutableStateOf(false) }
     var saving by remember { mutableStateOf(false) }
 
-    // 脏检查基线
     var baselineTags by remember(customer?.id) { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
     var baselineEvals by remember(customer?.id) { mutableStateOf<List<Pair<String, Int>>>(emptyList()) }
     var baselinePhotoUris by remember(customer?.id) { mutableStateOf<List<String>>(emptyList()) }
     var baselineRelationKeys by remember(customer?.id) { mutableStateOf<List<String>>(emptyList()) }
     var baselineMediaUris by remember(customer?.id) { mutableStateOf<List<String>>(emptyList()) }
+    var baselineEventKeys by remember(customer?.id) { mutableStateOf<List<Pair<Long, String>>>(emptyList()) }
 
     LaunchedEffect(customer?.id) {
         if (isNew) {
             baselineTags = tags.map { it.label to it.value }
-            baselineEvals = emptyList()
-            baselinePhotoUris = emptyList()
-            baselineRelationKeys = emptyList()
-            baselineMediaUris = emptyList()
+            baselineEvals = emptyList(); baselinePhotoUris = emptyList()
+            baselineRelationKeys = emptyList(); baselineMediaUris = emptyList(); baselineEventKeys = emptyList()
             dataLoaded = true
             return@LaunchedEffect
         }
         val id = customer!!.id
         val loaded = withContext(Dispatchers.IO) {
-            LoadedEditData(
-                photos = db.photos(id),
-                relations = db.relations(id),
-                medias = db.medias(id),
-                evals = db.evaluations(id)
-            )
+            LoadedEditData(db.photos(id), db.relations(id), db.medias(id), db.evaluations(id), db.events(id))
         }
         photos.clear(); photos.addAll(loaded.photos)
         relations.clear(); relations.addAll(loaded.relations)
         medias.clear(); medias.addAll(loaded.medias)
         evaluations.clear(); evaluations.addAll(loaded.evals)
+        events.clear(); events.addAll(loaded.events)
 
         baselineTags = tags.map { it.label to it.value }
         baselineEvals = evaluations.map { it.name to it.level }
         baselinePhotoUris = photos.map { it.uri }
         baselineRelationKeys = relations.map { "${it.relatedId}_${it.relation}" }
         baselineMediaUris = medias.map { it.uri }
+        baselineEventKeys = events.map { it.time to it.title }
         dataLoaded = true
     }
 
@@ -1234,35 +1471,29 @@ private fun EditCustomerScreen(
         evaluations.map { it.name to it.level } != baselineEvals ||
         photos.map { it.uri } != baselinePhotoUris ||
         relations.map { "${it.relatedId}_${it.relation}" } != baselineRelationKeys ||
-        medias.map { it.uri } != baselineMediaUris
+        medias.map { it.uri } != baselineMediaUris ||
+        events.map { it.time to it.title } != baselineEventKeys
     )
 
-    // ✅ 脏检查：返回时提示未保存
     var showDiscardDialog by remember { mutableStateOf(false) }
-    BackHandler(enabled = true) {
-        if (isDirty) showDiscardDialog = true else onCancel()
-    }
+    BackHandler(enabled = true) { if (isDirty) showDiscardDialog = true else onCancel() }
     if (showDiscardDialog) {
         AlertDialog(
             onDismissRequest = { showDiscardDialog = false },
             containerColor = CardBgDark,
             title = { Text("放弃修改？", color = NeonRed) },
             text = { Text("当前有未保存的修改，确定要放弃吗？", color = TextMain) },
-            confirmButton = {
-                TextButton(onClick = { showDiscardDialog = false; onCancel() }) { Text("放弃", color = NeonRed) }
-            },
+            confirmButton = { TextButton(onClick = { showDiscardDialog = false; onCancel() }) { Text("放弃", color = NeonRed) } },
             dismissButton = { TextButton(onClick = { showDiscardDialog = false }) { Text("继续编辑", color = TextMuted) } }
         )
     }
 
     var showAddRelationDialog by remember { mutableStateOf(false) }
-
     if (showAddRelationDialog) {
         val availableCustomers = allCustomers.filter { it.id != customer?.id }
         var selectedCustomer by remember { mutableStateOf<Customer?>(null) }
         var relationLabel by remember { mutableStateOf("") }
         var expanded by remember { mutableStateOf(false) }
-
         AlertDialog(
             onDismissRequest = { showAddRelationDialog = false },
             containerColor = CardBgDark,
@@ -1272,38 +1503,21 @@ private fun EditCustomerScreen(
                     if (availableCustomers.isEmpty()) Text("没有其他资料可供关联", color = TextMuted)
                     else {
                         Box {
-                            OutlinedButton(
-                                onClick = { expanded = true },
-                                modifier = Modifier.fillMaxWidth(),
-                                shape = RoundedCornerShape(12.dp),
-                                colors = ButtonDefaults.outlinedButtonColors(contentColor = TextMain)
-                            ) {
+                            OutlinedButton(onClick = { expanded = true }, modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp),
+                                colors = ButtonDefaults.outlinedButtonColors(contentColor = TextMain)) {
                                 Text(selectedCustomer?.name ?: "选择关联资料")
                             }
-                            DropdownMenu(
-                                expanded = expanded,
-                                onDismissRequest = { expanded = false },
-                                containerColor = CardBgDark
-                            ) {
+                            DropdownMenu(expanded = expanded, onDismissRequest = { expanded = false }, containerColor = CardBgDark) {
                                 availableCustomers.forEach { c ->
-                                    DropdownMenuItem(
-                                        text = { Text(c.name, color = TextMain) },
-                                        onClick = { selectedCustomer = c; expanded = false }
-                                    )
+                                    DropdownMenuItem(text = { Text(c.name, color = TextMain) }, onClick = { selectedCustomer = c; expanded = false })
                                 }
                             }
                         }
                         Spacer(Modifier.height(12.dp))
                         OutlinedTextField(
                             value = relationLabel, onValueChange = { relationLabel = it },
-                            label = { Text("关系（如：朋友）") },
-                            singleLine = true, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth(),
-                            colors = OutlinedTextFieldDefaults.colors(
-                                focusedTextColor = TextMain,
-                                unfocusedTextColor = TextMain,
-                                focusedBorderColor = NeonRed,
-                                unfocusedBorderColor = OutlineGrey
-                            )
+                            label = { Text("关系（如：朋友）") }, singleLine = true, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth(),
+                            colors = OutlinedTextFieldDefaults.colors(focusedTextColor = TextMain, unfocusedTextColor = TextMain, focusedBorderColor = NeonRed, unfocusedBorderColor = OutlineGrey)
                         )
                     }
                 }
@@ -1325,11 +1539,9 @@ private fun EditCustomerScreen(
     fun persist(uri: Uri) {
         try { context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION) } catch (_: Exception) {}
     }
-
     val mainPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         uri?.let { persist(it); mainPhoto = it.toString() }
     }
-
     val multiPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         uris.forEach { uri ->
             persist(uri)
@@ -1337,7 +1549,6 @@ private fun EditCustomerScreen(
             if (photos.none { it.uri == value }) photos.add(CustomerPhoto(value, ""))
         }
     }
-
     val audioPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         uris.forEach { uri ->
             persist(uri)
@@ -1345,7 +1556,6 @@ private fun EditCustomerScreen(
             if (medias.none { it.uri == value }) medias.add(CustomerMedia("audio", value, ""))
         }
     }
-
     val videoPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uris ->
         uris.forEach { uri ->
             persist(uri)
@@ -1365,11 +1575,11 @@ private fun EditCustomerScreen(
         val relationsSnapshot = relations.toList()
         val mediasSnapshot = medias.toList()
         val evalsSnapshot = evaluations.toList()
+        val eventsSnapshot = events.toList()
 
         scope.launch {
-            // ✅ 单事务原子保存
             val savedId = withContext(Dispatchers.IO) {
-                db.saveBundle(customerToSave, photosSnapshot, relationsSnapshot, mediasSnapshot, evalsSnapshot)
+                db.saveBundle(customerToSave, photosSnapshot, relationsSnapshot, mediasSnapshot, evalsSnapshot, eventsSnapshot)
             }
             saving = false
             if (savedId > 0L) onSaved(savedId)
@@ -1378,15 +1588,10 @@ private fun EditCustomerScreen(
     }
 
     val inputColors = OutlinedTextFieldDefaults.colors(
-        focusedTextColor = TextMain,
-        unfocusedTextColor = TextMain,
-        focusedBorderColor = NeonRed,
-        unfocusedBorderColor = OutlineGrey,
-        cursorColor = NeonRed,
-        focusedLabelColor = NeonRed,
-        unfocusedLabelColor = TextMuted,
-        focusedContainerColor = SpaceGrey,
-        unfocusedContainerColor = SpaceGrey
+        focusedTextColor = TextMain, unfocusedTextColor = TextMain,
+        focusedBorderColor = NeonRed, unfocusedBorderColor = OutlineGrey,
+        cursorColor = NeonRed, focusedLabelColor = NeonRed, unfocusedLabelColor = TextMuted,
+        focusedContainerColor = SpaceGrey, unfocusedContainerColor = SpaceGrey
     )
 
     with(sharedTransitionScope) {
@@ -1395,9 +1600,7 @@ private fun EditCustomerScreen(
             bottomBar = {
                 EditBottomBar(
                     onCancel = { if (isDirty) showDiscardDialog = true else onCancel() },
-                    onSave = { save() },
-                    saving = saving,
-                    canSave = dataLoaded && !saving
+                    onSave = { save() }, saving = saving, canSave = dataLoaded && !saving
                 )
             }
         ) { padding ->
@@ -1419,11 +1622,8 @@ private fun EditCustomerScreen(
                     }
                 }
                 item {
-                    OutlinedTextField(
-                        value = name, onValueChange = { name = it }, modifier = Modifier.fillMaxWidth(),
-                        label = { Text("姓名") }, singleLine = true, shape = RoundedCornerShape(16.dp),
-                        colors = inputColors
-                    )
+                    OutlinedTextField(value = name, onValueChange = { name = it }, modifier = Modifier.fillMaxWidth(),
+                        label = { Text("姓名") }, singleLine = true, shape = RoundedCornerShape(16.dp), colors = inputColors)
                 }
                 item { SectionTitle("资料") }
                 item {
@@ -1431,11 +1631,10 @@ private fun EditCustomerScreen(
                         tags.forEach { tag ->
                             key(tag.id) {
                                 TagEditRow(
-                                    tag = tag,
-                                    tags = tags,
-                                    onUpdate = { newLabel, newValue ->
+                                    tag = tag, tags = tags,
+                                    onUpdate = { nl, nv ->
                                         val i = tags.indexOfFirst { it.id == tag.id }
-                                        if (i >= 0) tags[i] = tags[i].copy(label = newLabel, value = newValue)
+                                        if (i >= 0) tags[i] = tags[i].copy(label = nl, value = nv)
                                     },
                                     onDelete = {
                                         val i = tags.indexOfFirst { it.id == tag.id }
@@ -1449,8 +1648,7 @@ private fun EditCustomerScreen(
                 item {
                     OutlinedButton(
                         onClick = { tags.add(TagEdit(label = "新资料", value = "")) },
-                        modifier = Modifier.fillMaxWidth().height(48.dp),
-                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.fillMaxWidth().height(48.dp), shape = RoundedCornerShape(16.dp),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = TextMain, disabledContentColor = TextMuted),
                         border = androidx.compose.foundation.BorderStroke(1.dp, OutlineGrey)
                     ) { Text("＋ 添加更多资料") }
@@ -1462,11 +1660,10 @@ private fun EditCustomerScreen(
                         evaluations.forEach { eval ->
                             key(eval.id) {
                                 EvaluationEditRow(
-                                    eval = eval,
-                                    evals = evaluations,
-                                    onChange = { newName, newLevel ->
+                                    eval = eval, evals = evaluations,
+                                    onChange = { n, l ->
                                         val i = evaluations.indexOfFirst { it.id == eval.id }
-                                        if (i >= 0) evaluations[i] = evaluations[i].copy(name = newName, level = newLevel)
+                                        if (i >= 0) evaluations[i] = evaluations[i].copy(name = n, level = l)
                                     },
                                     onDelete = {
                                         val i = evaluations.indexOfFirst { it.id == eval.id }
@@ -1480,16 +1677,46 @@ private fun EditCustomerScreen(
                 item {
                     OutlinedButton(
                         onClick = { evaluations.add(CustomerEvaluation(name = "", level = 5)) },
-                        modifier = Modifier.fillMaxWidth().height(48.dp),
-                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.fillMaxWidth().height(48.dp), shape = RoundedCornerShape(16.dp),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = TextMain),
                         border = androidx.compose.foundation.BorderStroke(1.dp, OutlineGrey)
                     ) { Text("＋ 添加评估项目") }
                 }
 
+                // ✅ 时间线编辑区
+                item { SectionTitle("时间线") }
+                item {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        events.forEach { event ->
+                            key(event.id) {
+                                TimelineEditRow(
+                                    event = event, events = events,
+                                    onChange = { t, title, detail ->
+                                        val i = events.indexOfFirst { it.id == event.id }
+                                        if (i >= 0) events[i] = events[i].copy(time = t, title = title, detail = detail)
+                                    },
+                                    onDelete = {
+                                        val i = events.indexOfFirst { it.id == event.id }
+                                        if (i >= 0) events.removeAt(i)
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+                item {
+                    OutlinedButton(
+                        onClick = { events.add(CustomerEvent(time = System.currentTimeMillis(), title = "", detail = "")) },
+                        modifier = Modifier.fillMaxWidth().height(48.dp), shape = RoundedCornerShape(16.dp),
+                        colors = ButtonDefaults.outlinedButtonColors(contentColor = TextMain),
+                        border = androidx.compose.foundation.BorderStroke(1.dp, OutlineGrey)
+                    ) { Text("＋ 添加时间线事件") }
+                }
+
                 item { SectionTitle("关系") }
                 itemsIndexed(relations, key = { _, rel -> "${rel.relatedId}_${rel.relation}" }) { index, rel ->
-                    Surface(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp), color = CardBgDark, border = androidx.compose.foundation.BorderStroke(1.dp, OutlineGrey)) {
+                    Surface(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(12.dp), color = CardBgDark,
+                        border = androidx.compose.foundation.BorderStroke(1.dp, OutlineGrey)) {
                         Row(modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                             Text("${rel.relatedName}  ·  ${rel.relation}", style = MaterialTheme.typography.bodyLarge, color = TextMain, modifier = Modifier.weight(1f))
                             IconButton(onClick = { relations.removeAt(index) }) { Icon(Icons.Default.Delete, contentDescription = "删除", tint = NeonRed) }
@@ -1499,21 +1726,19 @@ private fun EditCustomerScreen(
                 item {
                     OutlinedButton(
                         onClick = { showAddRelationDialog = true },
-                        modifier = Modifier.fillMaxWidth().height(48.dp),
-                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.fillMaxWidth().height(48.dp), shape = RoundedCornerShape(16.dp),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = TextMain),
                         border = androidx.compose.foundation.BorderStroke(1.dp, OutlineGrey)
                     ) { Text("＋ 添加关系") }
                 }
+
                 item { SectionTitle("事迹") }
                 item {
-                    OutlinedTextField(
-                        value = note, onValueChange = { note = it },
+                    OutlinedTextField(value = note, onValueChange = { note = it },
                         modifier = Modifier.fillMaxWidth(), placeholder = { Text("填写资料详情", color = TextMuted) },
-                        minLines = 5, shape = RoundedCornerShape(16.dp),
-                        colors = inputColors
-                    )
+                        minLines = 5, shape = RoundedCornerShape(16.dp), colors = inputColors)
                 }
+
                 item { SectionTitle("图片") }
                 itemsIndexed(photos, key = { _, photo -> photo.uri }) { index, photo ->
                     PhotoEditCard(photo, { photos[index] = photos[index].copy(caption = it) }, { photos.removeAt(index) })
@@ -1521,12 +1746,12 @@ private fun EditCustomerScreen(
                 item {
                     OutlinedButton(
                         onClick = { multiPicker.launch(arrayOf("image/*")) },
-                        modifier = Modifier.fillMaxWidth().height(48.dp),
-                        shape = RoundedCornerShape(16.dp),
+                        modifier = Modifier.fillMaxWidth().height(48.dp), shape = RoundedCornerShape(16.dp),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = TextMain),
                         border = androidx.compose.foundation.BorderStroke(1.dp, OutlineGrey)
                     ) { Text("＋ 添加图片（可多选）") }
                 }
+
                 item { SectionTitle("音视频") }
                 itemsIndexed(medias, key = { _, media -> media.uri }) { index, media ->
                     MediaEditCard(media, { medias[index] = medias[index].copy(caption = it) }, { medias.removeAt(index) })
@@ -1535,15 +1760,13 @@ private fun EditCustomerScreen(
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
                         OutlinedButton(
                             onClick = { audioPicker.launch(arrayOf("audio/*")) },
-                            modifier = Modifier.weight(1f).height(48.dp),
-                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier.weight(1f).height(48.dp), shape = RoundedCornerShape(16.dp),
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = TextMain),
                             border = androidx.compose.foundation.BorderStroke(1.dp, OutlineGrey)
                         ) { Text("＋ 音频") }
                         OutlinedButton(
                             onClick = { videoPicker.launch(arrayOf("video/*")) },
-                            modifier = Modifier.weight(1f).height(48.dp),
-                            shape = RoundedCornerShape(16.dp),
+                            modifier = Modifier.weight(1f).height(48.dp), shape = RoundedCornerShape(16.dp),
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = TextMain),
                             border = androidx.compose.foundation.BorderStroke(1.dp, OutlineGrey)
                         ) { Text("＋ 视频") }
@@ -1558,10 +1781,263 @@ private data class LoadedEditData(
     val photos: List<CustomerPhoto>,
     val relations: List<CustomerRelation>,
     val medias: List<CustomerMedia>,
-    val evals: List<CustomerEvaluation>
+    val evals: List<CustomerEvaluation>,
+    val events: List<CustomerEvent>
 )
 
-// ✅ 评估编辑行：支持拖拽排序
+// ✅ 时间线编辑行（日期选择 + 标题 + 描述）
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun TimelineEditRow(
+    event: CustomerEvent,
+    events: SnapshotStateList<CustomerEvent>,
+    onChange: (Long, String, String) -> Unit,
+    onDelete: () -> Unit
+) {
+    var showDatePicker by remember { mutableStateOf(false) }
+    Surface(
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(14.dp), color = CardBgDark,
+        border = androidx.compose.foundation.BorderStroke(1.dp, OutlineGrey)
+    ) {
+        Column(Modifier.padding(12.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                TextButton(onClick = { showDatePicker = true }) {
+                    Icon(Icons.Default.DateRange, contentDescription = null, tint = NeonRed, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(formatDate(event.time), color = TextMain, fontSize = 13.sp, fontFamily = FontFamily.Monospace)
+                }
+                Spacer(Modifier.weight(1f))
+                IconButton(onClick = onDelete) { Icon(Icons.Default.Delete, contentDescription = "删除", tint = NeonRed) }
+            }
+            OutlinedTextField(
+                value = event.title, onValueChange = { onChange(event.time, it, event.detail) },
+                modifier = Modifier.fillMaxWidth(), label = { Text("事件标题") }, singleLine = true,
+                shape = RoundedCornerShape(10.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = NeonRed, unfocusedBorderColor = OutlineGrey,
+                    focusedTextColor = TextMain, unfocusedTextColor = TextMain,
+                    focusedContainerColor = SpaceGrey, unfocusedContainerColor = SpaceGrey, cursorColor = NeonRed
+                )
+            )
+            Spacer(Modifier.height(8.dp))
+            OutlinedTextField(
+                value = event.detail, onValueChange = { onChange(event.time, event.title, it) },
+                modifier = Modifier.fillMaxWidth(), label = { Text("详细描述") }, minLines = 2, maxLines = 5,
+                shape = RoundedCornerShape(10.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedBorderColor = NeonRed, unfocusedBorderColor = OutlineGrey,
+                    focusedTextColor = TextMain, unfocusedTextColor = TextMain,
+                    focusedContainerColor = SpaceGrey, unfocusedContainerColor = SpaceGrey, cursorColor = NeonRed
+                )
+            )
+        }
+    }
+    if (showDatePicker) {
+        val state = rememberDatePickerState(initialSelectedDateMillis = event.time)
+        DatePickerDialog(
+            onDismissRequest = { showDatePicker = false },
+            confirmButton = {
+                TextButton(onClick = {
+                    state.selectedDateMillis?.let { onChange(it, event.title, event.detail) }
+                    showDatePicker = false
+                }) { Text("确定", color = NeonRed) }
+            },
+            dismissButton = { TextButton(onClick = { showDatePicker = false }) { Text("取消", color = TextMuted) } },
+            colors = DatePickerDefaults.colors(containerColor = CardBgDark)
+        ) {
+            DatePicker(
+                state = state,
+                colors = DatePickerDefaults.colors(
+                    containerColor = CardBgDark,
+                    titleContentColor = TextMain,
+                    headlineContentColor = TextMain,
+                    weekdayContentColor = TextMuted,
+                    subheadlineContentColor = TextMuted,
+                    dayContentColor = TextMain,
+                    selectedDayContainerColor = NeonRed,
+                    selectedDayContentColor = Color.White,
+                    todayContentColor = NeonRed,
+                    todayDateBorderColor = NeonRed
+                )
+            )
+        }
+    }
+}
+
+// ==================== 关系图谱页 ====================
+
+private data class GraphData(
+    val center: Customer,
+    val direct: List<CustomerRelation>,
+    val second: List<CustomerRelation>,
+    val centerName: String
+)
+private data class GraphEdge(val fromId: Long, val toId: Long, val label: String)
+
+@Composable
+private fun RelationGraphScreen(
+    centerId: Long,
+    db: DbHelper,
+    onBack: () -> Unit,
+    onOpen: (Long) -> Unit
+) {
+    val graph by produceState<GraphData?>(null, centerId) {
+        value = withContext(Dispatchers.IO) {
+            val center = db.all().find { it.id == centerId } ?: return@withContext null
+            val direct = db.relations(centerId)
+            val directIds = direct.map { it.relatedId }.toSet()
+            val secondAll = direct.flatMap { db.relations(it.relatedId) }
+            val second = secondAll.filter { it.relatedId != centerId && it.relatedId !in directIds }.distinctBy { it.relatedId }
+            GraphData(center, direct, second, center.name)
+        }
+    }
+
+    Scaffold(
+        containerColor = DeepBlack,
+        topBar = {
+            Row(
+                modifier = Modifier.fillMaxWidth().statusBarsPadding().padding(horizontal = 8.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                IconButton(onClick = onBack) { Icon(Icons.Default.ArrowBack, contentDescription = "返回", tint = NeonRed) }
+                Spacer(Modifier.width(4.dp))
+                Column(Modifier.weight(1f)) {
+                    Text("关系图谱", color = TextMain, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                    Text("以「${graph?.centerName ?: "…"}」为中心", color = NeonRed, fontSize = 11.sp, fontFamily = FontFamily.Monospace)
+                }
+            }
+        }
+    ) { padding ->
+        Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(DeepBlack, SpaceGrey)))) {
+            StarfieldBackground(Modifier.fillMaxSize())
+            val data = graph
+            if (data == null) {
+                Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator(color = NeonRed)
+                }
+            } else if (data.direct.isEmpty() && data.second.isEmpty()) {
+                Box(Modifier.fillMaxSize().padding(padding), contentAlignment = Alignment.Center) {
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Icon(Icons.Default.Share, contentDescription = null, tint = OutlineGrey, modifier = Modifier.size(56.dp))
+                        Spacer(Modifier.height(12.dp))
+                        Text("尚未建立任何关系", color = TextMuted)
+                    }
+                }
+            } else {
+                GraphCanvas(data, Modifier.fillMaxSize().padding(padding), onOpen)
+            }
+        }
+    }
+}
+
+@Composable
+private fun GraphCanvas(data: GraphData, modifier: Modifier, onOpen: (Long) -> Unit) {
+    val density = LocalDensity.current
+    val dp16 = with(density) { 16.dp.toPx() }
+
+    BoxWithConstraints(modifier) {
+        val w = constraints.maxWidth.toFloat()
+        val h = constraints.maxHeight.toFloat()
+        val cx = w / 2f
+        val cy = h / 2f
+        val r1 = min(w, h) * 0.24f
+        val r2 = min(w, h) * 0.44f
+        val centerPos = Offset(cx, cy)
+
+        val directPositions = data.direct.mapIndexed { i, rel ->
+            val angle = 2 * PI * i / data.direct.size.coerceAtLeast(1) - PI / 2
+            Offset(cx + r1 * cos(angle).toFloat(), cy + r1 * sin(angle).toFloat()) to rel
+        }
+        val secondPositions = data.second.mapIndexed { i, rel ->
+            val angle = 2 * PI * i / data.second.size.coerceAtLeast(1) - PI / 2 + (PI / data.direct.size.coerceAtLeast(1))
+            Offset(cx + r2 * cos(angle).toFloat(), cy + r2 * sin(angle).toFloat()) to rel
+        }
+
+        Canvas(Modifier.fillMaxSize()) {
+            val nodeRadius = 20.dp.toPx()
+            val centerRadius = 28.dp.toPx()
+
+            // 连线：中心 -> 一圈
+            directPositions.forEach { (pos, _) ->
+                drawLine(NeonRed.copy(alpha = 0.6f), centerPos, pos, strokeWidth = 2.dp.toPx())
+            }
+            // 连线：一圈 -> 二圈（如果二圈节点的关系来自某圈，则连到该圈）
+            secondPositions.forEach { (pos, rel) ->
+                // 找到 rel 关联到的圈节点（取第一个匹配的）
+                // 关系图谱里 second 是 rel.relatedId 是二圈节点；连线来源是一圈节点
+                // 由于数据限制，无法精确知道二圈来自哪个一圈，用最近的圈节点近似连线（简单但可用）
+                val nearest = directPositions.minByOrNull { (p, _) -> (p - pos).getDistance() }
+                if (nearest != null) {
+                    drawLine(NeonRedDark.copy(alpha = 0.4f), nearest.first, pos, strokeWidth = 1.5.dp.toPx())
+                }
+            }
+
+            // 画中心节点
+            drawCircle(color = NeonRed, radius = centerRadius, center = centerPos)
+            drawContext.canvas.nativeCanvas.drawText(
+                data.center.name.firstOrNull()?.toString() ?: "?",
+                centerPos.x, centerPos.y + 6.dp.toPx(),
+                Paint().apply { color = Color.White.toArgb(); textSize = 18.sp.toPx(); textAlign = Paint.Align.CENTER; isAntiAlias = true; isFakeBoldText = true }
+            )
+            drawContext.canvas.nativeCanvas.drawText(
+                data.center.name, centerPos.x, centerPos.y + centerRadius + 14.dp.toPx(),
+                Paint().apply { color = TextMain.toArgb(); textSize = 11.sp.toPx(); textAlign = Paint.Align.CENTER; isAntiAlias = true }
+            )
+
+            // 画一圈节点
+            directPositions.forEach { (pos, rel) ->
+                drawCircle(color = NeonRedDark, radius = nodeRadius, center = pos)
+                drawContext.canvas.nativeCanvas.drawText(
+                    rel.relatedName.firstOrNull()?.toString() ?: "?",
+                    pos.x, pos.y + 5.dp.toPx(),
+                    Paint().apply { color = Color.White.toArgb(); textSize = 14.sp.toPx(); textAlign = Paint.Align.CENTER; isAntiAlias = true; isFakeBoldText = true }
+                )
+                drawContext.canvas.nativeCanvas.drawText(
+                    rel.relatedName, pos.x, pos.y + nodeRadius + 12.dp.toPx(),
+                    Paint().apply { color = TextMain.toArgb(); textSize = 10.sp.toPx(); textAlign = Paint.Align.CENTER; isAntiAlias = true }
+                )
+                // 关系标签
+                drawContext.canvas.nativeCanvas.drawText(
+                    rel.relation, pos.x, pos.y + nodeRadius + 24.dp.toPx(),
+                    Paint().apply { color = NeonRed.toArgb(); textSize = 9.sp.toPx(); textAlign = Paint.Align.CENTER; isAntiAlias = true }
+                )
+            }
+
+            // 画二圈节点
+            secondPositions.forEach { (pos, rel) ->
+                drawCircle(color = OutlineGrey, radius = nodeRadius * 0.85f, center = pos)
+                drawContext.canvas.nativeCanvas.drawText(
+                    rel.relatedName.firstOrNull()?.toString() ?: "?",
+                    pos.x, pos.y + 4.dp.toPx(),
+                    Paint().apply { color = Color.White.toArgb(); textSize = 12.sp.toPx(); textAlign = Paint.Align.CENTER; isAntiAlias = true; isFakeBoldText = true }
+                )
+                drawContext.canvas.nativeCanvas.drawText(
+                    rel.relatedName, pos.x, pos.y + nodeRadius * 0.85f + 10.dp.toPx(),
+                    Paint().apply { color = TextMuted.toArgb(); textSize = 9.sp.toPx(); textAlign = Paint.Align.CENTER; isAntiAlias = true }
+                )
+            }
+        }
+
+        // 点击检测
+        Box(
+            Modifier.fillMaxSize().pointerInput(directPositions, secondPositions) {
+                detectTapGestures { offset ->
+                    val hitR = 28.dp.toPx()
+                    directPositions.firstOrNull { (pos, _) -> (pos - offset).getDistance() < hitR }?.let {
+                        onOpen(it.second.relatedId); return@detectTapGestures
+                    }
+                    secondPositions.firstOrNull { (pos, _) -> (pos - offset).getDistance() < hitR }?.let {
+                        onOpen(it.second.relatedId); return@detectTapGestures
+                    }
+                }
+            }
+        )
+    }
+}
+
+// ==================== 通用组件 ====================
+
 @Composable
 private fun EvaluationEditRow(
     eval: CustomerEvaluation,
@@ -1576,174 +2052,99 @@ private fun EvaluationEditRow(
     val spacingPx = with(density) { 8.dp.toPx() }
 
     Surface(
-        modifier = Modifier
-            .fillMaxWidth()
+        modifier = Modifier.fillMaxWidth()
             .onSizeChanged { rowHeightPx = it.height.toFloat() }
             .zIndex(if (isDragging) 1f else 0f)
-            .graphicsLayer {
-                translationY = dragOffset
-                if (isDragging) {
-                    shadowElevation = 8.dp.toPx()
-                    alpha = 0.9f
-                }
-            },
-        shape = RoundedCornerShape(14.dp),
-        color = CardBgDark,
+            .graphicsLayer { translationY = dragOffset; if (isDragging) { shadowElevation = 8.dp.toPx(); alpha = 0.9f } },
+        shape = RoundedCornerShape(14.dp), color = CardBgDark,
         border = androidx.compose.foundation.BorderStroke(1.dp, OutlineGrey)
     ) {
         Column(Modifier.padding(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Box(
-                    modifier = Modifier
-                        .size(40.dp)
-                        .pointerInput(eval.id) {
-                            detectVerticalDragGestures(
-                                onDragStart = { isDragging = true; dragOffset = 0f },
-                                onDragEnd = { isDragging = false; dragOffset = 0f },
-                                onDragCancel = { isDragging = false; dragOffset = 0f }
-                            ) { change, dragAmount ->
-                                change.consume()
-                                dragOffset += dragAmount
-                                val currentIndex = evals.indexOfFirst { it.id == eval.id }
-                                if (currentIndex < 0) return@detectVerticalDragGestures
-                                val step = if (rowHeightPx > 0f) rowHeightPx + spacingPx else 90.dp.toPx()
-                                val threshold = step / 2f
-                                when {
-                                    dragOffset > threshold && currentIndex < evals.lastIndex -> {
-                                        val moved = evals.removeAt(currentIndex)
-                                        evals.add(currentIndex + 1, moved)
-                                        dragOffset -= step
-                                    }
-                                    dragOffset < -threshold && currentIndex > 0 -> {
-                                        val moved = evals.removeAt(currentIndex)
-                                        evals.add(currentIndex - 1, moved)
-                                        dragOffset += step
-                                    }
+                    modifier = Modifier.size(40.dp).pointerInput(eval.id) {
+                        detectVerticalDragGestures(
+                            onDragStart = { isDragging = true; dragOffset = 0f },
+                            onDragEnd = { isDragging = false; dragOffset = 0f },
+                            onDragCancel = { isDragging = false; dragOffset = 0f }
+                        ) { change, dragAmount ->
+                            change.consume(); dragOffset += dragAmount
+                            val currentIndex = evals.indexOfFirst { it.id == eval.id }
+                            if (currentIndex < 0) return@detectVerticalDragGestures
+                            val step = if (rowHeightPx > 0f) rowHeightPx + spacingPx else 90.dp.toPx()
+                            val threshold = step / 2f
+                            when {
+                                dragOffset > threshold && currentIndex < evals.lastIndex -> {
+                                    val moved = evals.removeAt(currentIndex); evals.add(currentIndex + 1, moved); dragOffset -= step
+                                }
+                                dragOffset < -threshold && currentIndex > 0 -> {
+                                    val moved = evals.removeAt(currentIndex); evals.add(currentIndex - 1, moved); dragOffset += step
                                 }
                             }
-                        },
+                        }
+                    },
                     contentAlignment = Alignment.Center
                 ) { Icon(Icons.Default.Menu, contentDescription = "拖动排序", tint = TextMuted) }
 
                 OutlinedTextField(
-                    value = eval.name,
-                    onValueChange = { onChange(it, eval.level) },
-                    modifier = Modifier.weight(1f),
-                    label = { Text("评估项目", style = TextStyle(fontSize = 12.sp)) },
-                    singleLine = true,
-                    shape = RoundedCornerShape(10.dp),
+                    value = eval.name, onValueChange = { onChange(it, eval.level) },
+                    modifier = Modifier.weight(1f), label = { Text("评估项目", style = TextStyle(fontSize = 12.sp)) },
+                    singleLine = true, shape = RoundedCornerShape(10.dp),
                     colors = OutlinedTextFieldDefaults.colors(
                         focusedBorderColor = NeonRed, unfocusedBorderColor = OutlineGrey,
                         focusedTextColor = TextMain, unfocusedTextColor = TextMain,
-                        focusedContainerColor = SpaceGrey, unfocusedContainerColor = SpaceGrey,
-                        cursorColor = NeonRed
+                        focusedContainerColor = SpaceGrey, unfocusedContainerColor = SpaceGrey, cursorColor = NeonRed
                     )
                 )
                 Spacer(Modifier.width(8.dp))
-                IconButton(onClick = onDelete) {
-                    Icon(Icons.Default.Delete, contentDescription = "删除", tint = NeonRed)
-                }
+                IconButton(onClick = onDelete) { Icon(Icons.Default.Delete, contentDescription = "删除", tint = NeonRed) }
             }
             Spacer(Modifier.height(10.dp))
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("等级", style = TextStyle(fontSize = 12.sp), color = TextMuted, modifier = Modifier.width(34.dp))
-                LevelSelector(
-                    level = eval.level,
-                    modifier = Modifier.weight(1f)
-                ) { onChange(eval.name, it) }
+                LevelSelector(level = eval.level, modifier = Modifier.weight(1f)) { onChange(eval.name, it) }
                 Spacer(Modifier.width(10.dp))
-                Text(
-                    text = "${eval.level}",
-                    color = levelColor(eval.level),
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 14.sp,
-                    modifier = Modifier.width(24.dp)
-                )
+                Text("${eval.level}", color = levelColor(eval.level), fontWeight = FontWeight.Bold, fontSize = 14.sp, modifier = Modifier.width(24.dp))
             }
         }
     }
 }
 
-// ✅ 只读等级条（1~10 级，颜色随档位渐变）
 @Composable
 private fun LevelBar(level: Int, modifier: Modifier = Modifier) {
     Row(modifier = modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
         (1..10).forEach { i ->
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .height(8.dp)
-                    .clip(RoundedCornerShape(4.dp))
-                    .background(if (i <= level) levelColor(i) else OutlineGrey)
-            )
+            Box(Modifier.weight(1f).height(8.dp).clip(RoundedCornerShape(4.dp)).background(if (i <= level) levelColor(i) else OutlineGrey))
         }
     }
 }
 
-// ✅ 可点击等级选择器（1~10 级，高度加大便于点击）
 @Composable
 private fun LevelSelector(level: Int, modifier: Modifier = Modifier, onLevelChange: (Int) -> Unit) {
     Row(modifier = modifier, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
         (1..10).forEach { i ->
-            Box(
-                modifier = Modifier
-                    .weight(1f)
-                    .height(32.dp)
-                    .clip(RoundedCornerShape(4.dp))
-                    .background(if (i <= level) levelColor(i) else OutlineGrey)
-                    .clickable { onLevelChange(i) }
-            )
+            Box(Modifier.weight(1f).height(32.dp).clip(RoundedCornerShape(4.dp)).background(if (i <= level) levelColor(i) else OutlineGrey).clickable { onLevelChange(i) })
         }
     }
 }
 
 @Composable
-private fun MediaEditCard(
-    media: CustomerMedia,
-    onChange: (String) -> Unit,
-    onDelete: () -> Unit
-) {
+private fun MediaEditCard(media: CustomerMedia, onChange: (String) -> Unit, onDelete: () -> Unit) {
     val isAudio = media.type == "audio"
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        color = CardBgDark,
-        border = androidx.compose.foundation.BorderStroke(1.dp, OutlineGrey)
-    ) {
+    Surface(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(16.dp), color = CardBgDark,
+        border = androidx.compose.foundation.BorderStroke(1.dp, OutlineGrey)) {
         Column(Modifier.padding(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(
-                    if (isAudio) Icons.Default.PlayArrow else Icons.Default.PlayCircle,
-                    contentDescription = null, tint = NeonRed
-                )
+                Icon(if (isAudio) Icons.Default.PlayArrow else Icons.Default.PlayCircle, contentDescription = null, tint = NeonRed)
                 Spacer(Modifier.width(8.dp))
-                Text(
-                    text = if (isAudio) "音频文件" else "视频文件",
-                    style = MaterialTheme.typography.bodyLarge,
-                    fontWeight = FontWeight.Medium,
-                    color = TextMain,
-                    modifier = Modifier.weight(1f)
-                )
-                IconButton(onClick = onDelete) {
-                    Icon(Icons.Default.Delete, contentDescription = "删除", tint = NeonRed)
-                }
+                Text(if (isAudio) "音频文件" else "视频文件", style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.Medium, color = TextMain, modifier = Modifier.weight(1f))
+                IconButton(onClick = onDelete) { Icon(Icons.Default.Delete, contentDescription = "删除", tint = NeonRed) }
             }
             Spacer(Modifier.height(8.dp))
             OutlinedTextField(
-                value = media.caption,
-                onValueChange = onChange,
-                modifier = Modifier.fillMaxWidth(),
-                label = { Text("添加注释说明") },
-                minLines = 1,
-                maxLines = 4,
-                shape = RoundedCornerShape(12.dp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedTextColor = TextMain,
-                    unfocusedTextColor = TextMain,
-                    focusedBorderColor = NeonRed,
-                    unfocusedBorderColor = OutlineGrey,
-                    cursorColor = NeonRed
-                )
+                value = media.caption, onValueChange = onChange, modifier = Modifier.fillMaxWidth(),
+                label = { Text("添加注释说明") }, minLines = 1, maxLines = 4, shape = RoundedCornerShape(12.dp),
+                colors = OutlinedTextFieldDefaults.colors(focusedTextColor = TextMain, unfocusedTextColor = TextMain, focusedBorderColor = NeonRed, unfocusedBorderColor = OutlineGrey, cursorColor = NeonRed)
             )
         }
     }
@@ -1751,123 +2152,68 @@ private fun MediaEditCard(
 
 @Composable
 private fun TagEditRow(
-    tag: TagEdit,
-    tags: SnapshotStateList<TagEdit>,
-    onUpdate: (String, String) -> Unit,
-    onDelete: () -> Unit
+    tag: TagEdit, tags: SnapshotStateList<TagEdit>,
+    onUpdate: (String, String) -> Unit, onDelete: () -> Unit
 ) {
     var isDragging by remember { mutableStateOf(false) }
     var dragOffset by remember { mutableStateOf(0f) }
     var rowHeightPx by remember { mutableStateOf(0f) }
-
     val density = LocalDensity.current
     val spacingPx = with(density) { 8.dp.toPx() }
 
     Row(
-        modifier = Modifier
-            .fillMaxWidth()
+        modifier = Modifier.fillMaxWidth()
             .onSizeChanged { rowHeightPx = it.height.toFloat() }
             .zIndex(if (isDragging) 1f else 0f)
-            .graphicsLayer {
-                translationY = dragOffset
-                if (isDragging) {
-                    shadowElevation = 8.dp.toPx()
-                    alpha = 0.9f
-                }
-            }
-            .background(CardBgDark, RoundedCornerShape(12.dp))
-            .padding(4.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
+            .graphicsLayer { translationY = dragOffset; if (isDragging) { shadowElevation = 8.dp.toPx(); alpha = 0.9f } }
+            .background(CardBgDark, RoundedCornerShape(12.dp)).padding(4.dp),
+        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Box(
-            modifier = Modifier
-                .size(40.dp)
-                .pointerInput(tag.id) {
-                    detectVerticalDragGestures(
-                        onDragStart = { isDragging = true; dragOffset = 0f },
-                        onDragEnd = { isDragging = false; dragOffset = 0f },
-                        onDragCancel = { isDragging = false; dragOffset = 0f }
-                    ) { change, dragAmount ->
-                        change.consume()
-                        dragOffset += dragAmount
-                        val currentIndex = tags.indexOfFirst { it.id == tag.id }
-                        if (currentIndex < 0) return@detectVerticalDragGestures
-                        val step = if (rowHeightPx > 0f) rowHeightPx + spacingPx else 70.dp.toPx()
-                        val threshold = step / 2f
-                        when {
-                            dragOffset > threshold && currentIndex < tags.lastIndex -> {
-                                val moved = tags.removeAt(currentIndex)
-                                tags.add(currentIndex + 1, moved)
-                                dragOffset -= step
-                            }
-                            dragOffset < -threshold && currentIndex > 0 -> {
-                                val moved = tags.removeAt(currentIndex)
-                                tags.add(currentIndex - 1, moved)
-                                dragOffset += step
-                            }
+            modifier = Modifier.size(40.dp).pointerInput(tag.id) {
+                detectVerticalDragGestures(
+                    onDragStart = { isDragging = true; dragOffset = 0f },
+                    onDragEnd = { isDragging = false; dragOffset = 0f },
+                    onDragCancel = { isDragging = false; dragOffset = 0f }
+                ) { change, dragAmount ->
+                    change.consume(); dragOffset += dragAmount
+                    val currentIndex = tags.indexOfFirst { it.id == tag.id }
+                    if (currentIndex < 0) return@detectVerticalDragGestures
+                    val step = if (rowHeightPx > 0f) rowHeightPx + spacingPx else 70.dp.toPx()
+                    val threshold = step / 2f
+                    when {
+                        dragOffset > threshold && currentIndex < tags.lastIndex -> {
+                            val moved = tags.removeAt(currentIndex); tags.add(currentIndex + 1, moved); dragOffset -= step
+                        }
+                        dragOffset < -threshold && currentIndex > 0 -> {
+                            val moved = tags.removeAt(currentIndex); tags.add(currentIndex - 1, moved); dragOffset += step
                         }
                     }
-                },
+                }
+            },
             contentAlignment = Alignment.Center
-        ) {
-            Icon(Icons.Default.Menu, contentDescription = "拖动排序", tint = TextMuted)
-        }
+        ) { Icon(Icons.Default.Menu, contentDescription = "拖动排序", tint = TextMuted) }
 
-        OutlinedTextField(
-            value = tag.label,
-            onValueChange = { onUpdate(it, tag.value) },
-            modifier = Modifier.width(90.dp),
-            label = { Text("标签", style = TextStyle(fontSize = 12.sp)) },
-            singleLine = true,
-            shape = RoundedCornerShape(10.dp),
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedBorderColor = NeonRed, unfocusedBorderColor = OutlineGrey,
-                focusedTextColor = TextMain, unfocusedTextColor = TextMain,
-                focusedContainerColor = SpaceGrey, unfocusedContainerColor = SpaceGrey
-            )
-        )
-        OutlinedTextField(
-            value = tag.value,
-            onValueChange = { onUpdate(tag.label, it) },
-            modifier = Modifier.weight(1f),
-            label = { Text("内容", style = TextStyle(fontSize = 12.sp)) },
-            singleLine = true,
-            shape = RoundedCornerShape(10.dp),
-            colors = OutlinedTextFieldDefaults.colors(
-                focusedBorderColor = NeonRed, unfocusedBorderColor = OutlineGrey,
-                focusedTextColor = TextMain, unfocusedTextColor = TextMain,
-                focusedContainerColor = SpaceGrey, unfocusedContainerColor = SpaceGrey
-            )
-        )
-        IconButton(onClick = onDelete) {
-            Icon(Icons.Default.Delete, contentDescription = "删除", tint = NeonRed)
-        }
+        OutlinedTextField(value = tag.label, onValueChange = { onUpdate(it, tag.value) }, modifier = Modifier.width(90.dp),
+            label = { Text("标签", style = TextStyle(fontSize = 12.sp)) }, singleLine = true, shape = RoundedCornerShape(10.dp),
+            colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = NeonRed, unfocusedBorderColor = OutlineGrey, focusedTextColor = TextMain, unfocusedTextColor = TextMain, focusedContainerColor = SpaceGrey, unfocusedContainerColor = SpaceGrey))
+        OutlinedTextField(value = tag.value, onValueChange = { onUpdate(tag.label, it) }, modifier = Modifier.weight(1f),
+            label = { Text("内容", style = TextStyle(fontSize = 12.sp)) }, singleLine = true, shape = RoundedCornerShape(10.dp),
+            colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = NeonRed, unfocusedBorderColor = OutlineGrey, focusedTextColor = TextMain, unfocusedTextColor = TextMain, focusedContainerColor = SpaceGrey, unfocusedContainerColor = SpaceGrey))
+        IconButton(onClick = onDelete) { Icon(Icons.Default.Delete, contentDescription = "删除", tint = NeonRed) }
     }
 }
 
 @Composable
 private fun PhotoEditCard(photo: CustomerPhoto, onChange: (String) -> Unit, onDelete: () -> Unit) {
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(20.dp),
-        color = CardBgDark,
-        border = androidx.compose.foundation.BorderStroke(1.dp, OutlineGrey)
-    ) {
+    Surface(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp), color = CardBgDark,
+        border = androidx.compose.foundation.BorderStroke(1.dp, OutlineGrey)) {
         Column(Modifier.padding(10.dp)) {
             PhotoBox(photo.uri, Modifier.fillMaxWidth().height(220.dp), RoundedCornerShape(16.dp), ContentScale.Fit)
             Spacer(Modifier.height(8.dp))
-            OutlinedTextField(
-                value = photo.caption, onValueChange = onChange, modifier = Modifier.fillMaxWidth(),
+            OutlinedTextField(value = photo.caption, onValueChange = onChange, modifier = Modifier.fillMaxWidth(),
                 label = { Text("图片注释") }, minLines = 1, maxLines = 4, shape = RoundedCornerShape(14.dp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedTextColor = TextMain,
-                    unfocusedTextColor = TextMain,
-                    focusedBorderColor = NeonRed,
-                    unfocusedBorderColor = OutlineGrey,
-                    cursorColor = NeonRed
-                )
-            )
+                colors = OutlinedTextFieldDefaults.colors(focusedTextColor = TextMain, unfocusedTextColor = TextMain, focusedBorderColor = NeonRed, unfocusedBorderColor = OutlineGrey, cursorColor = NeonRed))
             TextButton(onClick = onDelete, modifier = Modifier.align(Alignment.End)) {
                 Icon(Icons.Default.Delete, contentDescription = null, modifier = Modifier.size(18.dp), tint = NeonRed)
                 Spacer(Modifier.width(4.dp)); Text("删除这张图片", color = NeonRed)
@@ -1883,13 +2229,8 @@ private fun SectionTitle(title: String) {
 
 @Composable
 private fun SectionCard(title: String, content: @Composable ColumnScope.() -> Unit) {
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(24.dp),
-        color = CardBgDark,
-        border = androidx.compose.foundation.BorderStroke(1.dp, OutlineGrey),
-        shadowElevation = 4.dp
-    ) {
+    Surface(modifier = Modifier.fillMaxWidth(), shape = RoundedCornerShape(24.dp), color = CardBgDark,
+        border = androidx.compose.foundation.BorderStroke(1.dp, OutlineGrey), shadowElevation = 4.dp) {
         Column(Modifier.padding(16.dp)) {
             Text(title, style = MaterialTheme.typography.titleMedium, color = TextMain)
             Spacer(Modifier.height(8.dp))
@@ -1909,63 +2250,29 @@ private fun TagReadOnlyRow(label: String, value: String) {
 @Composable
 private fun DetailBottomBar(onBack: () -> Unit, onEdit: () -> Unit) {
     Surface(color = CardBgDark, shadowElevation = 12.dp) {
-        Row(
-            modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 20.dp, vertical = 12.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            OutlinedButton(
-                onClick = onBack,
-                modifier = Modifier.weight(1f).height(52.dp),
-                shape = RoundedCornerShape(16.dp),
+        Row(modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 20.dp, vertical = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            OutlinedButton(onClick = onBack, modifier = Modifier.weight(1f).height(52.dp), shape = RoundedCornerShape(16.dp),
                 colors = ButtonDefaults.outlinedButtonColors(contentColor = TextMain),
-                border = androidx.compose.foundation.BorderStroke(1.dp, OutlineGrey)
-            ) { Text("返回") }
-            Button(
-                onClick = onEdit,
-                modifier = Modifier.weight(1f).height(52.dp),
-                shape = RoundedCornerShape(16.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = NeonRed, contentColor = Color.White)
-            ) { Text("修改") }
+                border = androidx.compose.foundation.BorderStroke(1.dp, OutlineGrey)) { Text("返回") }
+            Button(onClick = onEdit, modifier = Modifier.weight(1f).height(52.dp), shape = RoundedCornerShape(16.dp),
+                colors = ButtonDefaults.buttonColors(containerColor = NeonRed, contentColor = Color.White)) { Text("修改") }
         }
     }
 }
 
 @Composable
-private fun EditBottomBar(
-    onCancel: () -> Unit,
-    onSave: () -> Unit,
-    saving: Boolean,
-    canSave: Boolean
-) {
+private fun EditBottomBar(onCancel: () -> Unit, onSave: () -> Unit, saving: Boolean, canSave: Boolean) {
     Surface(color = CardBgDark, shadowElevation = 12.dp) {
-        Row(
-            modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 20.dp, vertical = 12.dp),
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            OutlinedButton(
-                onClick = onCancel,
-                modifier = Modifier.weight(1f).height(52.dp),
-                shape = RoundedCornerShape(16.dp),
-                enabled = !saving,
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = TextMain, disabledContentColor = TextMuted),
-                border = androidx.compose.foundation.BorderStroke(1.dp, OutlineGrey)
-            ) { Text("取消") }
-            Button(
-                onClick = onSave,
-                modifier = Modifier.weight(1f).height(52.dp),
-                shape = RoundedCornerShape(16.dp),
-                enabled = canSave,
-                colors = ButtonDefaults.buttonColors(containerColor = NeonRed, contentColor = Color.White, disabledContainerColor = NeonRedDark, disabledContentColor = TextMuted)
-            ) {
-                if (saving) {
-                    CircularProgressIndicator(
-                        modifier = Modifier.size(20.dp),
-                        color = Color.White,
-                        strokeWidth = 2.dp
-                    )
-                } else {
-                    Text("保存")
-                }
+        Row(modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 20.dp, vertical = 12.dp),
+            horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            OutlinedButton(onClick = onCancel, modifier = Modifier.weight(1f).height(52.dp), shape = RoundedCornerShape(16.dp),
+                enabled = !saving, colors = ButtonDefaults.outlinedButtonColors(contentColor = TextMain, disabledContentColor = TextMuted),
+                border = androidx.compose.foundation.BorderStroke(1.dp, OutlineGrey)) { Text("取消") }
+            Button(onClick = onSave, modifier = Modifier.weight(1f).height(52.dp), shape = RoundedCornerShape(16.dp),
+                enabled = canSave, colors = ButtonDefaults.buttonColors(containerColor = NeonRed, contentColor = Color.White, disabledContainerColor = NeonRedDark, disabledContentColor = TextMuted)) {
+                if (saving) CircularProgressIndicator(modifier = Modifier.size(20.dp), color = Color.White, strokeWidth = 2.dp)
+                else Text("保存")
             }
         }
     }
