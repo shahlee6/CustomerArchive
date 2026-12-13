@@ -53,6 +53,7 @@ import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
@@ -1074,9 +1075,20 @@ private fun EditCustomerScreen(
                 item { SectionTitle("资料") }
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        tags.forEachIndexed { index, tag ->
+                        tags.forEach { tag ->
                             key(tag.id) {
-                                TagEditRow(tag, index, tags, { newLabel, newValue -> tags[index] = tags[index].copy(label = newLabel, value = newValue) }, { tags.removeAt(index) })
+                                TagEditRow(
+                                    tag = tag,
+                                    tags = tags,
+                                    onUpdate = { newLabel, newValue ->
+                                        val i = tags.indexOfFirst { it.id == tag.id }
+                                        if (i >= 0) tags[i] = tags[i].copy(label = newLabel, value = newValue)
+                                    },
+                                    onDelete = {
+                                        val i = tags.indexOfFirst { it.id == tag.id }
+                                        if (i >= 0) tags.removeAt(i)
+                                    }
+                                )
                             }
                         }
                     }
@@ -1211,39 +1223,90 @@ private fun MediaEditCard(
 
 @Composable
 private fun TagEditRow(
-    tag: TagEdit, index: Int, tags: SnapshotStateList<TagEdit>,
-    onUpdate: (String, String) -> Unit, onDelete: () -> Unit
+    tag: TagEdit,
+    tags: SnapshotStateList<TagEdit>,
+    onUpdate: (String, String) -> Unit,
+    onDelete: () -> Unit
 ) {
     var isDragging by remember { mutableStateOf(false) }
     var dragOffset by remember { mutableStateOf(0f) }
+    var rowHeightPx by remember { mutableStateOf(0f) }
+
+    val density = LocalDensity.current
+    // 与 Column 的 verticalArrangement = Arrangement.spacedBy(8.dp) 保持一致
+    val spacingPx = with(density) { 8.dp.toPx() }
 
     Row(
-        modifier = Modifier.fillMaxWidth().zIndex(if (isDragging) 1f else 0f)
-            .graphicsLayer { translationY = dragOffset; if (isDragging) { shadowElevation = 8.dp.toPx(); alpha = 0.9f } }
-            .background(CardBgDark, RoundedCornerShape(12.dp)).padding(4.dp),
-        verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)
+        modifier = Modifier
+            .fillMaxWidth()
+            .onSizeChanged { rowHeightPx = it.height.toFloat() }
+            .zIndex(if (isDragging) 1f else 0f)
+            .graphicsLayer {
+                translationY = dragOffset
+                if (isDragging) {
+                    shadowElevation = 8.dp.toPx()
+                    alpha = 0.9f
+                }
+            }
+            .background(CardBgDark, RoundedCornerShape(12.dp))
+            .padding(4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Box(
-            modifier = Modifier.size(40.dp).pointerInput(tags) {
-                detectVerticalDragGestures(
-                    onDragStart = { isDragging = true; dragOffset = 0f },
-                    onDragEnd = { isDragging = false; dragOffset = 0f },
-                    onDragCancel = { isDragging = false; dragOffset = 0f }
-                ) { _, dragAmount ->
-                    dragOffset += dragAmount
-                    val threshold = 50.dp.toPx()
-                    if (dragOffset > threshold && index < tags.size - 1) {
-                        val temp = tags[index]; tags[index] = tags[index + 1]; tags[index + 1] = temp; dragOffset -= threshold
-                    } else if (dragOffset < -threshold && index > 0) {
-                        val temp = tags[index]; tags[index] = tags[index - 1]; tags[index - 1] = temp; dragOffset += threshold
+            modifier = Modifier
+                .size(40.dp)
+                .pointerInput(tag.id) { // 只依赖 id，不随列表顺序重启手势
+                    detectVerticalDragGestures(
+                        onDragStart = {
+                            isDragging = true
+                            dragOffset = 0f
+                        },
+                        onDragEnd = {
+                            isDragging = false
+                            dragOffset = 0f
+                        },
+                        onDragCancel = {
+                            isDragging = false
+                            dragOffset = 0f
+                        }
+                    ) { change, dragAmount ->
+                        change.consume() // 防止 LazyColumn 同时滚动
+                        dragOffset += dragAmount
+
+                        // ✅ 关键：实时按 id 查最新位置，不用闭包里捕获的旧 index
+                        val currentIndex = tags.indexOfFirst { it.id == tag.id }
+                        if (currentIndex < 0) return@detectVerticalDragGestures
+
+                        val step = if (rowHeightPx > 0f) rowHeightPx + spacingPx else 70.dp.toPx()
+                        val threshold = step / 2f
+
+                        when {
+                            dragOffset > threshold && currentIndex < tags.lastIndex -> {
+                                val moved = tags.removeAt(currentIndex)
+                                tags.add(currentIndex + 1, moved)
+                                dragOffset -= step
+                            }
+                            dragOffset < -threshold && currentIndex > 0 -> {
+                                val moved = tags.removeAt(currentIndex)
+                                tags.add(currentIndex - 1, moved)
+                                dragOffset += step
+                            }
+                        }
                     }
-                }
-            }, contentAlignment = Alignment.Center
-        ) { Icon(Icons.Default.Menu, contentDescription = "拖动排序", tint = TextMuted) }
+                },
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(Icons.Default.Menu, contentDescription = "拖动排序", tint = TextMuted)
+        }
 
         OutlinedTextField(
-            value = tag.label, onValueChange = { onUpdate(it, tag.value) }, modifier = Modifier.width(90.dp),
-            label = { Text("标签", style = TextStyle(fontSize = 12.sp)) }, singleLine = true, shape = RoundedCornerShape(10.dp),
+            value = tag.label,
+            onValueChange = { onUpdate(it, tag.value) },
+            modifier = Modifier.width(90.dp),
+            label = { Text("标签", style = TextStyle(fontSize = 12.sp)) },
+            singleLine = true,
+            shape = RoundedCornerShape(10.dp),
             colors = OutlinedTextFieldDefaults.colors(
                 focusedBorderColor = NeonRed, unfocusedBorderColor = OutlineGrey,
                 focusedTextColor = TextMain, unfocusedTextColor = TextMain,
@@ -1251,15 +1314,21 @@ private fun TagEditRow(
             )
         )
         OutlinedTextField(
-            value = tag.value, onValueChange = { onUpdate(tag.label, it) }, modifier = Modifier.weight(1f),
-         label = { Text("内容", style = TextStyle(fontSize = 12.sp)) }, singleLine = true, shape = RoundedCornerShape(10.dp),
+            value = tag.value,
+            onValueChange = { onUpdate(tag.label, it) },
+            modifier = Modifier.weight(1f),
+            label = { Text("内容", style = TextStyle(fontSize = 12.sp)) },
+            singleLine = true,
+            shape = RoundedCornerShape(10.dp),
             colors = OutlinedTextFieldDefaults.colors(
                 focusedBorderColor = NeonRed, unfocusedBorderColor = OutlineGrey,
                 focusedTextColor = TextMain, unfocusedTextColor = TextMain,
                 focusedContainerColor = SpaceGrey, unfocusedContainerColor = SpaceGrey
             )
         )
-        IconButton(onClick = onDelete) { Icon(Icons.Default.Delete, contentDescription = "删除", tint = NeonRed) }
+        IconButton(onClick = onDelete) {
+            Icon(Icons.Default.Delete, contentDescription = "删除", tint = NeonRed)
+        }
     }
 }
 
