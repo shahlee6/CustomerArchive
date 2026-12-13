@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
+import android.graphics.Paint
 import android.net.Uri
 import android.os.Bundle
 import android.widget.Toast
@@ -15,9 +16,11 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.compose.animation.*
-import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.tween
+import androidx.compose.animation.core.*
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -37,16 +40,23 @@ import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -62,6 +72,9 @@ import coil.request.ImageRequest
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Calendar
+import kotlin.math.cos
+import kotlin.math.sin
+import kotlin.random.Random
 
 data class Customer(
     val id: Long = 0,
@@ -73,18 +86,9 @@ data class Customer(
 
 data class CustomerPhoto(var uri: String, var caption: String = "")
 data class CustomerRelation(val relatedId: Long, val relatedName: String, val relation: String)
+data class CustomerMedia(val type: String, var uri: String, var caption: String = "")
 
-data class CustomerMedia(
-    val type: String, // "audio" 或 "video"
-    var uri: String,
-    var caption: String = ""
-)
-
-private data class TagEdit(
-    val id: Long = System.nanoTime(),
-    val label: String, 
-    val value: String
-)
+private data class TagEdit(val id: Long = System.nanoTime(), val label: String, val value: String)
 
 class DbHelper(context: Context) : SQLiteOpenHelper(context, "customers.db", null, 4) {
     override fun onCreate(db: SQLiteDatabase) {
@@ -101,7 +105,7 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, "customers.db", nul
     private fun createRelationTable(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE IF NOT EXISTS customer_relations (id INTEGER PRIMARY KEY AUTOINCREMENT, customer_id INTEGER NOT NULL, related_id INTEGER NOT NULL, relation TEXT NOT NULL)")
     }
-    
+
     private fun createMediaTable(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE IF NOT EXISTS customer_media (id INTEGER PRIMARY KEY AUTOINCREMENT, customer_id INTEGER NOT NULL, type TEXT NOT NULL, uri TEXT NOT NULL, caption TEXT)")
     }
@@ -146,7 +150,7 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, "customers.db", nul
         }
         return result
     }
-    
+
     fun medias(customerId: Long): MutableList<CustomerMedia> {
         val result = mutableListOf<CustomerMedia>()
         readableDatabase.rawQuery("SELECT type, uri, caption FROM customer_media WHERE customer_id=? ORDER BY id ASC", arrayOf(customerId.toString())).use { c ->
@@ -204,7 +208,7 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, "customers.db", nul
             db.setTransactionSuccessful()
         } finally { db.endTransaction() }
     }
-    
+
     fun saveMedias(customerId: Long, medias: List<CustomerMedia>) {
         val db = writableDatabase
         db.beginTransaction()
@@ -239,11 +243,11 @@ private sealed class Screen {
 // ✅ 赛博朋克红黑配色系统
 private val DeepBlack = Color(0xFF050505)
 private val SpaceGrey = Color(0xFF141414)
-private val CardBgDark = Color(0xFF1A1A1A)
+private val CardBgDark = Color(0xFF161616)
 private val NeonRed = Color(0xFFFF1A1A)
-private val NeonRedDark = Color(0xFF990000)
-private val PhotoBgDark = Color(0xFF262626)
-private val TextMain = Color(0xFFF0F0F0)
+private val NeonRedDark = Color(0xFF880000)
+private val PhotoBgDark = Color(0xFF222222)
+private val TextMain = Color(0xFFEAEAEA)
 private val TextMuted = Color(0xFF888888)
 private val OutlineGrey = Color(0xFF333333)
 
@@ -311,7 +315,6 @@ class MainActivity : FragmentActivity() {
         window.statusBarColor = android.graphics.Color.TRANSPARENT
         window.navigationBarColor = android.graphics.Color.TRANSPARENT
         WindowInsetsControllerCompat(window, window.decorView).apply {
-            // ✅ 状态栏和导航栏图标改为亮色
             isAppearanceLightStatusBars = false
             isAppearanceLightNavigationBars = false
         }
@@ -443,6 +446,45 @@ private fun CustomerArchiveApp(db: DbHelper) {
     }
 }
 
+// ✅ 动态星空背景特效
+@Composable
+fun StarfieldBackground(modifier: Modifier = Modifier) {
+    val stars = remember { List(45) { Triple(Random.nextFloat(), Random.nextFloat(), Random.nextFloat()) } }
+    val infiniteTransition = rememberInfiniteTransition(label = "starfield")
+    val time by infiniteTransition.animateFloat(
+        initialValue = 0f, targetValue = 1f,
+        animationSpec = infiniteRepeatable(tween(8000, easing = LinearEasing)),
+        label = "time"
+    )
+
+    Canvas(modifier = modifier) {
+        stars.forEach { (x, y, speed) ->
+            val currentY = (y + time * speed) % 1f
+            val alpha = if (speed > 0.5f) 1f else 0.5f
+            drawCircle(
+                color = Color.White.copy(alpha = alpha),
+                radius = if (speed > 0.7f) 2f else 1f,
+                center = Offset(x * size.width, currentY * size.height)
+            )
+        }
+    }
+}
+
+// ✅ 霓虹光晕修饰符
+@Composable
+fun Modifier.neonGlow(color: Color, radius: Float = 15f): Modifier {
+    return this.drawBehind {
+        drawRoundRect(
+            brush = Brush.radialGradient(
+                colors = listOf(color.copy(alpha = 0.4f), Color.Transparent),
+                center = center,
+                radius = size.maxDimension
+            ),
+            cornerRadius = androidx.compose.ui.geometry.CornerRadius(radius, radius)
+        )
+    }
+}
+
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 private fun CustomerListScreen(
@@ -452,17 +494,54 @@ private fun CustomerListScreen(
     onAdd: () -> Unit, onOpen: (Customer) -> Unit
 ) {
     with(sharedTransitionScope) {
-        Box(modifier = Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(DeepBlack, SpaceGrey)))) {
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .background(Brush.verticalGradient(listOf(DeepBlack, SpaceGrey)))
+        ) {
+            // 背景粒子星空
+            StarfieldBackground(modifier = Modifier.fillMaxSize())
+
             Column(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
-                Text("客户档案", style = MaterialTheme.typography.headlineMedium, color = TextMain, modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 10.dp))
-                
+                // ✅ 科技感顶部标题区
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(8.dp)
+                            .background(NeonRed, CircleShape)
+                            .neonGlow(NeonRed)
+                    )
+                    Spacer(Modifier.width(10.dp))
+                    Column {
+                        Text("客户档案", style = MaterialTheme.typography.headlineMedium, color = TextMain, fontWeight = FontWeight.Black)
+                        Text(
+                            "/// SYSTEM ONLINE  ///",
+                            fontSize = 10.sp, color = NeonRed, letterSpacing = 1.sp, fontFamily = FontFamily.Monospace
+                        )
+                    }
+                }
+
+                // ✅ 带霓虹光晕的搜索框
                 OutlinedTextField(
-                    value = query, onValueChange = onQueryChange, modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp),
-                    placeholder = { Text("搜索客户", color = TextMuted) }, leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = TextMuted) },
-                    singleLine = true, shape = RoundedCornerShape(20.dp),
+                    value = query, onValueChange = onQueryChange,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 20.dp)
+                        .border(
+                            width = 1.dp,
+                            brush = Brush.linearGradient(listOf(NeonRedDark, OutlineGrey)),
+                            shape = RoundedCornerShape(20.dp)
+                        ),
+                    placeholder = { Text("搜索目标数据...", color = TextMuted, fontFamily = FontFamily.Monospace) },
+                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = NeonRed) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(20.dp),
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = NeonRed,
-                        unfocusedBorderColor = OutlineGrey,
+                        focusedBorderColor = Color.Transparent,
+                        unfocusedBorderColor = Color.Transparent,
                         focusedTextColor = TextMain,
                         unfocusedTextColor = TextMain,
                         cursorColor = NeonRed,
@@ -470,13 +549,13 @@ private fun CustomerListScreen(
                         unfocusedContainerColor = SpaceGrey
                     )
                 )
-                
+
                 if (customers.isEmpty()) {
                     Box(modifier = Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
                         Column(horizontalAlignment = Alignment.CenterHorizontally) {
                             Icon(Icons.Default.Person, contentDescription = null, modifier = Modifier.size(64.dp), tint = OutlineGrey)
                             Spacer(Modifier.height(12.dp))
-                            Text(if (query.isBlank()) "还没有客户，点右下角添加" else "没有匹配的客户", color = TextMuted, style = MaterialTheme.typography.bodyLarge)
+                            Text(if (query.isBlank()) "暂无数据，请添加新档案" else "未检索到匹配结果", color = TextMuted, style = MaterialTheme.typography.bodyLarge)
                         }
                     }
                 } else {
@@ -491,11 +570,36 @@ private fun CustomerListScreen(
                     }
                 }
             }
-            FloatingActionButton(
-                onClick = onAdd, modifier = Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(22.dp).size(64.dp),
-                shape = CircleShape, containerColor = NeonRed, contentColor = Color.White, 
-                elevation = FloatingActionButtonDefaults.elevation(defaultElevation = 8.dp)
-            ) { Icon(Icons.Default.Add, contentDescription = "新增", modifier = Modifier.size(34.dp)) }
+
+            // ✅ 呼吸灯效果的悬浮按钮
+            val infiniteTransition = rememberInfiniteTransition(label = "fab")
+            val fabAlpha by infiniteTransition.animateFloat(
+                initialValue = 0.3f, targetValue = 1f,
+                animationSpec = infiniteRepeatable(tween(1200, easing = FastOutSlowInEasing), RepeatMode.Reverse),
+                label = "fabAlpha"
+            )
+
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .navigationBarsPadding()
+                    .padding(22.dp)
+                    .size(68.dp)
+                    .neonGlow(NeonRed.copy(alpha = fabAlpha), radius = 30f)
+                    .clickable { onAdd() },
+                contentAlignment = Alignment.Center
+            ) {
+                Surface(
+                    modifier = Modifier.size(60.dp),
+                    shape = CircleShape,
+                    color = NeonRed,
+                    shadowElevation = 8.dp
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(Icons.Default.Add, contentDescription = "新增", modifier = Modifier.size(32.dp), tint = Color.White)
+                    }
+                }
+            }
         }
     }
 }
@@ -506,25 +610,83 @@ private fun CustomerCard(
     sharedTransitionScope: SharedTransitionScope, animatedVisibilityScope: AnimatedVisibilityScope,
     item: Customer, onOpen: (Customer) -> Unit
 ) {
+    // ✅ 错峰入场动画状态
+    var visible by remember { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        visible = true
+    }
+    val itemAlpha by animateFloatAsState(if (visible) 1f else 0f, tween(600, easing = FastOutSlowInEasing), label = "alpha")
+    val itemOffsetY by animateDpAsState(if (visible) 0.dp else 40.dp, tween(600, easing = FastOutSlowInEasing), label = "offsetY")
+
     with(sharedTransitionScope) {
-        Surface(
-            modifier = Modifier.height(212.dp).clickable { onOpen(item) },
-            shape = RoundedCornerShape(24.dp), color = CardBgDark, 
-            border = androidx.compose.foundation.BorderStroke(1.dp, OutlineGrey),
-            shadowElevation = 4.dp
+        Box(
+            modifier = Modifier
+                .height(216.dp)
+                .graphicsLayer { alpha = itemAlpha; translationY = itemOffsetY.toPx() }
+                .clickable { onOpen(item) }
         ) {
-            Column(Modifier.padding(8.dp)) {
-                PhotoBox(
-                    uri = item.photo, modifier = Modifier.fillMaxWidth().height(142.dp)
-                        .sharedElement(rememberSharedContentState(key = "photo_${item.id}"), animatedVisibilityScope),
-                    shape = RoundedCornerShape(18.dp)
-                )
-                Spacer(Modifier.height(4.dp))
-                Text(
-                    text = item.name, style = MaterialTheme.typography.titleMedium, color = TextMain, maxLines = 1, overflow = TextOverflow.Ellipsis, textAlign = TextAlign.Center,
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 6.dp)
-                        .sharedElement(rememberSharedContentState(key = "name_${item.id}"), animatedVisibilityScope)
-                )
+            // 卡片背部的红色缝线光晕
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(2.dp)
+                    .border(1.dp, Brush.verticalGradient(listOf(NeonRed, Color.Transparent)), RoundedCornerShape(24.dp))
+            )
+
+            Surface(
+                modifier = Modifier.fillMaxSize().padding(4.dp),
+                shape = RoundedCornerShape(22.dp),
+                color = CardBgDark,
+                border = androidx.compose.foundation.BorderStroke(1.dp, OutlineGrey)
+            ) {
+                Column(Modifier.padding(8.dp)) {
+                    Box {
+                        PhotoBox(
+                            uri = item.photo,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(142.dp)
+                                .sharedElement(rememberSharedContentState(key = "photo_${item.id}"), animatedVisibilityScope),
+                            shape = RoundedCornerShape(16.dp)
+                        )
+                        // 微型科技装饰文字
+                        Text(
+                            text = "ID:0x${Integer.toHexString(item.id.toInt())}",
+                            fontSize = 8.sp,
+                            fontFamily = FontFamily.Monospace,
+                            color = TextMuted.copy(alpha = 0.5f),
+                            modifier = Modifier.align(Alignment.TopEnd).padding(6.dp)
+                        )
+                    }
+                    Spacer(Modifier.height(6.dp))
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(4.dp)
+                                .background(NeonRed, CircleShape)
+                        )
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = item.name,
+                            style = MaterialTheme.typography.titleMedium,
+                         color = TextMain,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier
+                                .weight(1f)
+                                .sharedElement(rememberSharedContentState(key = "name_${item.id}"), animatedVisibilityScope)
+                        )
+                        Icon(
+                            Icons.Default.Lock,
+                            contentDescription = null,
+                            tint = NeonRedDark,
+                            modifier = Modifier.size(14.dp)
+                        )
+                    }
+                }
             }
         }
     }
@@ -613,12 +775,12 @@ private fun ReadOnlyDetailScreen(
                             TextButton(onClick = { onDeleteRequest(customer) }) {
                                 Icon(Icons.Default.Delete, contentDescription = "删除", tint = NeonRed, modifier = Modifier.size(18.dp))
                                 Spacer(Modifier.width(4.dp))
-                                Text("删除客户", color = NeonRed, fontSize = 14.sp)
+                                Text("清除档案", color = NeonRed, fontSize = 14.sp)
                             }
                         }
                     }
                 }
-                
+
                 item {
                     Row(verticalAlignment = Alignment.Bottom, modifier = Modifier.fillMaxWidth()) {
                         Text(
@@ -636,7 +798,7 @@ private fun ReadOnlyDetailScreen(
                         if (customer.tags.isEmpty()) Text("暂无资料标签", color = TextMuted)
                         else customer.tags.forEach { (label, value) -> TagReadOnlyRow(label, value) }
                     }
-               }
+                }
                 item {
                     SectionCard("亲属关系") {
                         if (relations.isEmpty()) Text("暂无亲属关系", color = TextMuted)
@@ -644,9 +806,10 @@ private fun ReadOnlyDetailScreen(
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                                 relations.forEach { rel ->
                                     AssistChip(
-                                        onClick = { onOpenRelation(rel.relatedId) }, 
+                                        onClick = { onOpenRelation(rel.relatedId) },
                                         label = { Text("${rel.relatedName} · ${rel.relation}", color = TextMain) },
-                                        colors = AssistChipDefaults.assistChipColors(containerColor = CardBgDark)
+                                        colors = AssistChipDefaults.assistChipColors(containerColor = CardBgDark),
+                                        border = AssistChipDefaults.assistChipBorder(enabled = true, borderColor = OutlineGrey)
                                     )
                                 }
                             }
@@ -771,21 +934,21 @@ private fun EditCustomerScreen(
                     else {
                         Box {
                             OutlinedButton(
-                                onClick = { expanded = true }, 
-                                modifier = Modifier.fillMaxWidth(), 
+                                onClick = { expanded = true },
+                                modifier = Modifier.fillMaxWidth(),
                                 shape = RoundedCornerShape(12.dp),
                                 colors = ButtonDefaults.outlinedButtonColors(contentColor = TextMain)
                             ) {
                                 Text(selectedCustomer?.name ?: "选择关联客户")
                             }
                             DropdownMenu(
-                                expanded = expanded, 
+                                expanded = expanded,
                                 onDismissRequest = { expanded = false },
                                 containerColor = CardBgDark
                             ) {
                                 availableCustomers.forEach { c ->
                                     DropdownMenuItem(
-                                        text = { Text(c.name, color = TextMain) }, 
+                                        text = { Text(c.name, color = TextMain) },
                                         onClick = { selectedCustomer = c; expanded = false }
                                     )
                                 }
@@ -793,7 +956,7 @@ private fun EditCustomerScreen(
                         }
                         Spacer(Modifier.height(12.dp))
                         OutlinedTextField(
-                            value = relationLabel, onValueChange = { relationLabel = it }, 
+                            value = relationLabel, onValueChange = { relationLabel = it },
                             label = { Text("关系（如：朋友、父子）") },
                             singleLine = true, shape = RoundedCornerShape(12.dp), modifier = Modifier.fillMaxWidth(),
                             colors = OutlinedTextFieldDefaults.colors(
@@ -881,7 +1044,7 @@ private fun EditCustomerScreen(
 
     with(sharedTransitionScope) {
         Scaffold(
-            containerColor = SpaceGrey, 
+            containerColor = SpaceGrey,
             bottomBar = { EditBottomBar(onCancel = onCancel, onSave = { save() }) }
         ) { padding ->
             LazyColumn(
@@ -896,8 +1059,8 @@ private fun EditCustomerScreen(
                                 .sharedElement(rememberSharedContentState(key = "photo_${customer?.id ?: 0L}"), animatedVisibilityScope),
                             shape = RoundedCornerShape(26.dp)
                         )
-                        TextButton(onClick = { mainPicker.launch(arrayOf("image/*")) }) { 
-                            Text(if (mainPhoto.isBlank()) "选择主图" else "更换主图", color = NeonRed) 
+                        TextButton(onClick = { mainPicker.launch(arrayOf("image/*")) }) {
+                            Text(if (mainPhoto.isBlank()) "选择主图" else "更换主图", color = NeonRed)
                         }
                     }
                 }
@@ -920,8 +1083,8 @@ private fun EditCustomerScreen(
                 }
                 item {
                     OutlinedButton(
-                        onClick = { tags.add(TagEdit(label = "新资料", value = "")) }, 
-                        modifier = Modifier.fillMaxWidth().height(48.dp), 
+                        onClick = { tags.add(TagEdit(label = "新资料", value = "")) },
+                        modifier = Modifier.fillMaxWidth().height(48.dp),
                         shape = RoundedCornerShape(16.dp),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = TextMain, disabledContentColor = TextMuted),
                         border = androidx.compose.foundation.BorderStroke(1.dp, OutlineGrey)
@@ -938,8 +1101,8 @@ private fun EditCustomerScreen(
                 }
                 item {
                     OutlinedButton(
-                        onClick = { showAddRelationDialog = true }, 
-                        modifier = Modifier.fillMaxWidth().height(48.dp), 
+                        onClick = { showAddRelationDialog = true },
+                        modifier = Modifier.fillMaxWidth().height(48.dp),
                         shape = RoundedCornerShape(16.dp),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = TextMain),
                         border = androidx.compose.foundation.BorderStroke(1.dp, OutlineGrey)
@@ -948,8 +1111,8 @@ private fun EditCustomerScreen(
                 item { SectionTitle("人物详情") }
                 item {
                     OutlinedTextField(
-                        value = note, onValueChange = { note = it }, 
-                        modifier = Modifier.fillMaxWidth(), placeholder = { Text("填写人物详情", color = TextMuted) }, 
+                        value = note, onValueChange = { note = it },
+                        modifier = Modifier.fillMaxWidth(), placeholder = { Text("填写人物详情", color = TextMuted) },
                         minLines = 5, shape = RoundedCornerShape(16.dp),
                         colors = inputColors
                     )
@@ -960,8 +1123,8 @@ private fun EditCustomerScreen(
                 }
                 item {
                     OutlinedButton(
-                        onClick = { multiPicker.launch(arrayOf("image/*")) }, 
-                        modifier = Modifier.fillMaxWidth().height(48.dp), 
+                        onClick = { multiPicker.launch(arrayOf("image/*")) },
+                        modifier = Modifier.fillMaxWidth().height(48.dp),
                         shape = RoundedCornerShape(16.dp),
                         colors = ButtonDefaults.outlinedButtonColors(contentColor = TextMain),
                         border = androidx.compose.foundation.BorderStroke(1.dp, OutlineGrey)
@@ -975,14 +1138,14 @@ private fun EditCustomerScreen(
                     Row(horizontalArrangement = Arrangement.spacedBy(12.dp), modifier = Modifier.fillMaxWidth()) {
                         OutlinedButton(
                             onClick = { audioPicker.launch(arrayOf("audio/*")) },
-                            modifier = Modifier.weight(1f).height(48.dp), 
+                            modifier = Modifier.weight(1f).height(48.dp),
                             shape = RoundedCornerShape(16.dp),
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = TextMain),
                             border = androidx.compose.foundation.BorderStroke(1.dp, OutlineGrey)
                         ) { Text("＋ 音频") }
                         OutlinedButton(
                             onClick = { videoPicker.launch(arrayOf("video/*")) },
-                            modifier = Modifier.weight(1f).height(48.dp), 
+                            modifier = Modifier.weight(1f).height(48.dp),
                             shape = RoundedCornerShape(16.dp),
                             colors = ButtonDefaults.outlinedButtonColors(contentColor = TextMain),
                             border = androidx.compose.foundation.BorderStroke(1.dp, OutlineGrey)
@@ -1002,9 +1165,9 @@ private fun MediaEditCard(
 ) {
     val isAudio = media.type == "audio"
     Surface(
-        modifier = Modifier.fillMaxWidth(), 
-        shape = RoundedCornerShape(16.dp), 
-        color = CardBgDark, 
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(16.dp),
+        color = CardBgDark,
         border = androidx.compose.foundation.BorderStroke(1.dp, OutlineGrey)
     ) {
         Column(Modifier.padding(12.dp)) {
@@ -1089,7 +1252,7 @@ private fun TagEditRow(
         )
         OutlinedTextField(
             value = tag.value, onValueChange = { onUpdate(tag.label, it) }, modifier = Modifier.weight(1f),
-            label = { Text("内容", style = TextStyle(fontSize = 12.sp)) }, singleLine = true, shape = RoundedCornerShape(10.dp),
+         label = { Text("内容", style = TextStyle(fontSize = 12.sp)) }, singleLine = true, shape = RoundedCornerShape(10.dp),
             colors = OutlinedTextFieldDefaults.colors(
                 focusedBorderColor = NeonRed, unfocusedBorderColor = OutlineGrey,
                 focusedTextColor = TextMain, unfocusedTextColor = TextMain,
@@ -1103,9 +1266,9 @@ private fun TagEditRow(
 @Composable
 private fun PhotoEditCard(photo: CustomerPhoto, onChange: (String) -> Unit, onDelete: () -> Unit) {
     Surface(
-        modifier = Modifier.fillMaxWidth(), 
-        shape = RoundedCornerShape(20.dp), 
-        color = CardBgDark, 
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(20.dp),
+        color = CardBgDark,
         border = androidx.compose.foundation.BorderStroke(1.dp, OutlineGrey)
     ) {
         Column(Modifier.padding(10.dp)) {
@@ -1138,9 +1301,9 @@ private fun SectionTitle(title: String) {
 @Composable
 private fun SectionCard(title: String, content: @Composable ColumnScope.() -> Unit) {
     Surface(
-        modifier = Modifier.fillMaxWidth(), 
-        shape = RoundedCornerShape(24.dp), 
-        color = CardBgDark, 
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(24.dp),
+        color = CardBgDark,
         border = androidx.compose.foundation.BorderStroke(1.dp, OutlineGrey),
         shadowElevation = 4.dp
     ) {
@@ -1168,15 +1331,15 @@ private fun DetailBottomBar(onBack: () -> Unit, onEdit: () -> Unit) {
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             OutlinedButton(
-                onClick = onBack, 
-                modifier = Modifier.weight(1f).height(52.dp), 
+                onClick = onBack,
+                modifier = Modifier.weight(1f).height(52.dp),
                 shape = RoundedCornerShape(16.dp),
                 colors = ButtonDefaults.outlinedButtonColors(contentColor = TextMain),
                 border = androidx.compose.foundation.BorderStroke(1.dp, OutlineGrey)
             ) { Text("返回") }
             Button(
-                onClick = onEdit, 
-                modifier = Modifier.weight(1f).height(52.dp), 
+                onClick = onEdit,
+                modifier = Modifier.weight(1f).height(52.dp),
                 shape = RoundedCornerShape(16.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = NeonRed, contentColor = Color.White)
             ) { Text("修改") }
@@ -1192,15 +1355,15 @@ private fun EditBottomBar(onCancel: () -> Unit, onSave: () -> Unit) {
             horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             OutlinedButton(
-                onClick = onCancel, 
-                modifier = Modifier.weight(1f).height(52.dp), 
+                onClick = onCancel,
+                modifier = Modifier.weight(1f).height(52.dp),
                 shape = RoundedCornerShape(16.dp),
                 colors = ButtonDefaults.outlinedButtonColors(contentColor = TextMain),
                 border = androidx.compose.foundation.BorderStroke(1.dp, OutlineGrey)
             ) { Text("取消") }
             Button(
-                onClick = onSave, 
-                modifier = Modifier.weight(1f).height(52.dp), 
+                onClick = onSave,
+                modifier = Modifier.weight(1f).height(52.dp),
                 shape = RoundedCornerShape(16.dp),
                 colors = ButtonDefaults.buttonColors(containerColor = NeonRed, contentColor = Color.White)
             ) { Text("保存") }
