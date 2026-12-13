@@ -49,6 +49,7 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.graphics.toArgb
 import androidx.compose.ui.input.pointer.pointerInput
@@ -70,6 +71,9 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.fragment.app.FragmentActivity
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.Calendar
@@ -89,7 +93,7 @@ data class CustomerPhoto(var uri: String, var caption: String = "")
 data class CustomerRelation(val relatedId: Long, val relatedName: String, val relation: String)
 data class CustomerMedia(val type: String, var uri: String, var caption: String = "")
 
-// ✅ 新增：评估项目（等级 1~10）
+// ✅ 评估项目（等级 1~10）
 data class CustomerEvaluation(
     val id: Long = System.nanoTime(),
     var name: String = "",
@@ -98,7 +102,9 @@ data class CustomerEvaluation(
 
 private data class TagEdit(val id: Long = System.nanoTime(), val label: String, val value: String)
 
-class DbHelper(context: Context) : SQLiteOpenHelper(context, "customers.db", null, 5) {
+class DbHelper(context: Context) : SQLiteOpenHelper(context.applicationContext, "customers.db", null, 5) {
+    private val appContext: Context = context.applicationContext
+
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL("CREATE TABLE customers (id INTEGER PRIMARY KEY AUTOINCREMENT, name TEXT NOT NULL, photo TEXT, tags TEXT, note TEXT)")
         createPhotoTable(db)
@@ -173,7 +179,6 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, "customers.db", nul
         return result
     }
 
-    // ✅ 新增：读取评估
     fun evaluations(customerId: Long): MutableList<CustomerEvaluation> {
         val result = mutableListOf<CustomerEvaluation>()
         readableDatabase.rawQuery("SELECT name, level FROM customer_evaluations WHERE customer_id=? ORDER BY id ASC", arrayOf(customerId.toString())).use { c ->
@@ -184,7 +189,8 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, "customers.db", nul
         return result
     }
 
-    fun save(item: Customer): Long {
+    // ---------- 内部无事务实现 ----------
+    private fun saveInternal(db: SQLiteDatabase, item: Customer): Long {
         val arr = JSONArray()
         item.tags.forEach { (label, value) -> arr.put(JSONObject().put("label", label).put("value", value)) }
         val values = ContentValues().apply {
@@ -193,26 +199,70 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, "customers.db", nul
             put("tags", arr.toString())
             put("note", item.note)
         }
-        return if (item.id == 0L) writableDatabase.insert("customers", null, values)
+        return if (item.id == 0L) db.insert("customers", null, values)
         else {
-            writableDatabase.update("customers", values, "id=?", arrayOf(item.id.toString()))
+            db.update("customers", values, "id=?", arrayOf(item.id.toString()))
             item.id
         }
     }
+
+    private fun savePhotosInternal(db: SQLiteDatabase, customerId: Long, photos: List<CustomerPhoto>) {
+        db.delete("customer_photos", "customer_id=?", arrayOf(customerId.toString()))
+        photos.forEach { photo ->
+            val values = ContentValues().apply {
+                put("customer_id", customerId)
+                put("uri", photo.uri)
+                put("caption", photo.caption)
+            }
+            db.insert("customer_photos", null, values)
+        }
+    }
+
+    private fun saveRelationsInternal(db: SQLiteDatabase, customerId: Long, relations: List<CustomerRelation>) {
+        db.delete("customer_relations", "customer_id=?", arrayOf(customerId.toString()))
+        relations.forEach { rel ->
+            val values = ContentValues().apply {
+                put("customer_id", customerId)
+                put("related_id", rel.relatedId)
+                put("relation", rel.relation)
+            }
+            db.insert("customer_relations", null, values)
+        }
+    }
+
+    private fun saveMediasInternal(db: SQLiteDatabase, customerId: Long, medias: List<CustomerMedia>) {
+        db.delete("customer_media", "customer_id=?", arrayOf(customerId.toString()))
+        medias.forEach { media ->
+            val values = ContentValues().apply {
+                put("customer_id", customerId)
+                put("type", media.type)
+                put("uri", media.uri)
+                put("caption", media.caption)
+            }
+            db.insert("customer_media", null, values)
+        }
+    }
+
+    private fun saveEvaluationsInternal(db: SQLiteDatabase, customerId: Long, evals: List<CustomerEvaluation>) {
+        db.delete("customer_evaluations", "customer_id=?", arrayOf(customerId.toString()))
+        evals.forEach { eval ->
+            val values = ContentValues().apply {
+                put("customer_id", customerId)
+                put("name", eval.name)
+                put("level", eval.level.coerceIn(1, 10))
+            }
+            db.insert("customer_evaluations", null, values)
+        }
+    }
+
+    // ---------- 公共 API ----------
+    fun save(item: Customer): Long = saveInternal(writableDatabase, item)
 
     fun savePhotos(customerId: Long, photos: List<CustomerPhoto>) {
         val db = writableDatabase
         db.beginTransaction()
         try {
-            db.delete("customer_photos", "customer_id=?", arrayOf(customerId.toString()))
-            photos.forEach { photo ->
-                val values = ContentValues().apply {
-                    put("customer_id", customerId)
-                    put("uri", photo.uri)
-                    put("caption", photo.caption)
-                }
-                db.insert("customer_photos", null, values)
-            }
+            savePhotosInternal(db, customerId, photos)
             db.setTransactionSuccessful()
         } finally { db.endTransaction() }
     }
@@ -221,15 +271,7 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, "customers.db", nul
         val db = writableDatabase
         db.beginTransaction()
         try {
-            db.delete("customer_relations", "customer_id=?", arrayOf(customerId.toString()))
-            relations.forEach { rel ->
-                val values = ContentValues().apply {
-                    put("customer_id", customerId)
-                    put("related_id", rel.relatedId)
-                    put("relation", rel.relation)
-                }
-                db.insert("customer_relations", null, values)
-            }
+            saveRelationsInternal(db, customerId, relations)
             db.setTransactionSuccessful()
         } finally { db.endTransaction() }
     }
@@ -238,44 +280,76 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, "customers.db", nul
         val db = writableDatabase
         db.beginTransaction()
         try {
-            db.delete("customer_media", "customer_id=?", arrayOf(customerId.toString()))
-            medias.forEach { media ->
-                val values = ContentValues().apply {
-                    put("customer_id", customerId)
-                    put("type", media.type)
-                    put("uri", media.uri)
-                    put("caption", media.caption)
-                }
-                db.insert("customer_media", null, values)
-            }
+            saveMediasInternal(db, customerId, medias)
             db.setTransactionSuccessful()
         } finally { db.endTransaction() }
     }
 
-    // ✅ 新增：保存评估（整表覆盖）
     fun saveEvaluations(customerId: Long, evals: List<CustomerEvaluation>) {
         val db = writableDatabase
         db.beginTransaction()
         try {
-            db.delete("customer_evaluations", "customer_id=?", arrayOf(customerId.toString()))
-            evals.forEach { eval ->
-                val values = ContentValues().apply {
-                    put("customer_id", customerId)
-                    put("name", eval.name)
-                    put("level", eval.level.coerceIn(1, 10))
-                }
-                db.insert("customer_evaluations", null, values)
-            }
+            saveEvaluationsInternal(db, customerId, evals)
             db.setTransactionSuccessful()
         } finally { db.endTransaction() }
     }
 
+    // ✅ 原子保存：客户 + 图片 + 关系 + 媒体 + 评估
+    fun saveBundle(
+        item: Customer,
+        photos: List<CustomerPhoto>,
+        relations: List<CustomerRelation>,
+        medias: List<CustomerMedia>,
+        evaluations: List<CustomerEvaluation>
+    ): Long {
+        val db = writableDatabase
+        db.beginTransaction()
+        return try {
+            val id = saveInternal(db, item)
+            if (id > 0L) {
+                savePhotosInternal(db, id, photos)
+                saveRelationsInternal(db, id, relations)
+                saveMediasInternal(db, id, medias)
+                saveEvaluationsInternal(db, id, evaluations)
+                db.setTransactionSuccessful()
+            }
+            id
+        } finally {
+            db.endTransaction()
+        }
+    }
+
     fun delete(id: Long) {
-        writableDatabase.delete("customer_photos", "customer_id=?", arrayOf(id.toString()))
-        writableDatabase.delete("customer_media", "customer_id=?", arrayOf(id.toString()))
-        writableDatabase.delete("customer_evaluations", "customer_id=?", arrayOf(id.toString()))
-        writableDatabase.delete("customer_relations", "customer_id=? OR related_id=?", arrayOf(id.toString(), id.toString()))
-        writableDatabase.delete("customers", "id=?", arrayOf(id.toString()))
+        // 先收集所有持久化 URI，删完数据后释放权限
+        val uris = mutableListOf<String>()
+        try {
+            readableDatabase.rawQuery("SELECT photo FROM customers WHERE id=?", arrayOf(id.toString())).use { c ->
+                if (c.moveToFirst()) c.getString(0)?.let { if (it.isNotBlank()) uris.add(it) }
+            }
+        } catch (_: Exception) {}
+        photos(id).forEach { if (it.uri.isNotBlank()) uris.add(it.uri) }
+        medias(id).forEach { if (it.uri.isNotBlank()) uris.add(it.uri) }
+
+        val db = writableDatabase
+        db.beginTransaction()
+        try {
+            db.delete("customer_photos", "customer_id=?", arrayOf(id.toString()))
+            db.delete("customer_media", "customer_id=?", arrayOf(id.toString()))
+            db.delete("customer_evaluations", "customer_id=?", arrayOf(id.toString()))
+            db.delete("customer_relations", "customer_id=? OR related_id=?", arrayOf(id.toString(), id.toString()))
+            db.delete("customers", "id=?", arrayOf(id.toString()))
+            db.setTransactionSuccessful()
+        } finally { db.endTransaction() }
+
+        releaseUris(uris)
+    }
+
+    private fun releaseUris(uris: List<String>) {
+        uris.forEach { u ->
+            try {
+                appContext.contentResolver.releasePersistableUriPermission(Uri.parse(u), Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            } catch (_: Exception) {}
+        }
     }
 }
 
@@ -350,6 +424,44 @@ private fun calculateAge(birthDateStr: String): String? {
     return if (age >= 0) "$age 岁" else null
 }
 
+// ✅ 等级颜色：低等级偏暗、高等级亮红
+private fun levelColor(level: Int): Color =
+    lerp(Color(0xFF3A0606), NeonRed, (level / 10f).coerceIn(0f, 1f))
+
+// ✅ 导出 JSON
+private fun buildExportJson(db: DbHelper, customers: List<Customer>): String {
+    val root = JSONObject()
+    root.put("app", "customerarchive")
+    root.put("version", 1)
+    root.put("exportedAt", System.currentTimeMillis())
+    val arr = JSONArray()
+    customers.forEach { c ->
+        val o = JSONObject()
+        o.put("id", c.id)
+        o.put("name", c.name)
+        o.put("photo", c.photo)
+        val tagsArr = JSONArray()
+        c.tags.forEach { (l, v) -> tagsArr.put(JSONObject().put("label", l).put("value", v)) }
+        o.put("tags", tagsArr)
+        o.put("note", c.note)
+        val photosArr = JSONArray()
+        db.photos(c.id).forEach { p -> photosArr.put(JSONObject().put("uri", p.uri).put("caption", p.caption)) }
+        o.put("photos", photosArr)
+        val relArr = JSONArray()
+        db.relations(c.id).forEach { r -> relArr.put(JSONObject().put("relatedId", r.relatedId).put("relatedName", r.relatedName).put("relation", r.relation)) }
+        o.put("relations", relArr)
+        val mediaArr = JSONArray()
+        db.medias(c.id).forEach { m -> mediaArr.put(JSONObject().put("type", m.type).put("uri", m.uri).put("caption", m.caption)) }
+        o.put("medias", mediaArr)
+        val evalArr = JSONArray()
+        db.evaluations(c.id).forEach { e -> evalArr.put(JSONObject().put("name", e.name).put("level", e.level)) }
+        o.put("evaluations", evalArr)
+        arr.put(o)
+    }
+    root.put("customers", arr)
+    return root.toString(2)
+}
+
 class MainActivity : FragmentActivity() {
     private lateinit var db: DbHelper
 
@@ -380,7 +492,16 @@ fun showBiometricPrompt(activity: FragmentActivity, title: String, subtitle: Str
         }
         override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
             super.onAuthenticationError(errorCode, errString)
-            Toast.makeText(activity, "验证取消或失败", Toast.LENGTH_SHORT).show()
+            // ✅ 区分"取消"和"失败"
+            when (errorCode) {
+                BiometricPrompt.ERROR_USER_CANCELED,
+                BiometricPrompt.ERROR_NEGATIVE_BUTTON,
+                BiometricPrompt.ERROR_CANCELED -> Unit
+                BiometricPrompt.ERROR_LOCKOUT,
+                BiometricPrompt.ERROR_LOCKOUT_PERMANENT ->
+                    Toast.makeText(activity, "尝试次数过多，请稍后再试", Toast.LENGTH_SHORT).show()
+                else -> Toast.makeText(activity, "验证失败：$errString", Toast.LENGTH_SHORT).show()
+            }
         }
     })
     val promptInfo = BiometricPrompt.PromptInfo.Builder()
@@ -394,16 +515,51 @@ fun showBiometricPrompt(activity: FragmentActivity, title: String, subtitle: Str
 private fun CustomerArchiveApp(db: DbHelper) {
     val context = LocalContext.current
     val activity = context as? FragmentActivity
-    var customers by remember { mutableStateOf(db.all()) }
+    val scope = rememberCoroutineScope()
+
+    var customers by remember { mutableStateOf<List<Customer>>(emptyList()) }
+    var loading by remember { mutableStateOf(true) }
     var query by remember { mutableStateOf("") }
     val screenStack = remember { mutableStateListOf<Screen>(Screen.List) }
     val currentScreen = screenStack.lastOrNull() ?: Screen.List
     var pendingDelete by remember { mutableStateOf<Customer?>(null) }
 
-    fun refresh() { customers = db.all() }
+    // ✅ 初始加载移出主线程
+    LaunchedEffect(Unit) {
+        customers = withContext(Dispatchers.IO) { db.all() }
+        loading = false
+    }
+
+    fun refresh(after: () -> Unit = {}) {
+        scope.launch {
+            val list = withContext(Dispatchers.IO) { db.all() }
+            customers = list
+            loading = false
+            after()
+        }
+    }
+
     fun toast(message: String) { Toast.makeText(context, message, Toast.LENGTH_SHORT).show() }
 
     BackHandler(enabled = screenStack.size > 1) { screenStack.removeAt(screenStack.lastIndex) }
+
+    // ✅ 导出备份
+    val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/json")) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        scope.launch {
+            try {
+                val json = withContext(Dispatchers.IO) { buildExportJson(db, customers) }
+                withContext(Dispatchers.IO) {
+                    context.contentResolver.openOutputStream(uri)?.use { os ->
+                        os.write(json.toByteArray(Charsets.UTF_8))
+                    }
+                }
+                toast("已导出 ${customers.size} 条资料")
+            } catch (e: Exception) {
+                toast("导出失败：${e.message}")
+            }
+        }
+    }
 
     val requestAuthAndOpen = remember(activity) {
         { id: Long ->
@@ -430,12 +586,25 @@ private fun CustomerArchiveApp(db: DbHelper) {
             containerColor = CardBgDark,
             confirmButton = {
                 TextButton(onClick = {
-                    db.delete(item.id)
                     pendingDelete = null
-                    refresh()
-                    screenStack.clear()
-                    screenStack.add(Screen.List)
-                    toast("已删除 ${item.name}")
+                    // ✅ 删除前二次生物识别
+                    val doDelete: () -> Unit = {
+                        scope.launch {
+                            withContext(Dispatchers.IO) { db.delete(item.id) }
+                            refresh {
+                                screenStack.clear()
+                                screenStack.add(Screen.List)
+                            }
+                            toast("已删除 ${item.name}")
+                        }
+                    }
+                    if (activity != null &&
+                        BiometricManager.from(context).canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_WEAK) == BiometricManager.BIOMETRIC_SUCCESS
+                    ) {
+                        showBiometricPrompt(activity, "删除确认", "验证身份以删除该资料") { doDelete() }
+                    } else {
+                        doDelete()
+                    }
                 }) { Text("删除", color = NeonRed) }
             },
             dismissButton = { TextButton(onClick = { pendingDelete = null }) { Text("取消", color = TextMuted) } }
@@ -459,13 +628,19 @@ private fun CustomerArchiveApp(db: DbHelper) {
             ) { current ->
                 when (current) {
                     Screen.List -> {
-                        val filtered = customers.filter { it.name.contains(query, true) }
+                        // ✅ 搜索扩展：姓名 + 标签（label/value）+ 备注
+                        val filtered = customers.filter { c ->
+                            c.name.contains(query, true) ||
+                            c.tags.any { (l, v) -> l.contains(query, true) || v.contains(query, true) } ||
+                            c.note.contains(query, true)
+                        }
                         CustomerListScreen(
                             sharedTransitionScope = this@SharedTransitionLayout,
                             animatedVisibilityScope = this@AnimatedContent,
-                            customers = filtered, query = query, onQueryChange = { query = it },
+                            customers = filtered, loading = loading, query = query, onQueryChange = { query = it },
                             onAdd = { screenStack.add(Screen.Detail(null, true)) },
-                            onOpen = { requestAuthAndOpen(it.id) }
+                            onOpen = { requestAuthAndOpen(it.id) },
+                            onExport = { exportLauncher.launch("customers_backup.json") }
                         )
                     }
                     is Screen.Detail -> {
@@ -479,7 +654,15 @@ private fun CustomerArchiveApp(db: DbHelper) {
                             },
                             onEdit = { customer?.let { screenStack.add(Screen.Detail(it.id, true)) } },
                             onCancel = { if (screenStack.size > 1) screenStack.removeAt(screenStack.lastIndex) },
-                            onSaved = { refresh(); screenStack.clear(); screenStack.add(Screen.List); toast("已保存") },
+                            // ✅ 保存后回到该客户详情页
+                            onSaved = { savedId ->
+                                refresh {
+                                    screenStack.clear()
+                                    screenStack.add(Screen.List)
+                                    screenStack.add(Screen.Detail(savedId, false))
+                                }
+                                toast("已保存")
+                            },
                             onOpenRelation = { id -> requestAuthAndOpen(id) },
                             onDeleteRequest = { pendingDelete = it }
                         )
@@ -534,8 +717,8 @@ fun Modifier.neonGlow(color: Color, radius: Float = 15f): Modifier {
 private fun CustomerListScreen(
     sharedTransitionScope: SharedTransitionScope,
     animatedVisibilityScope: AnimatedVisibilityScope,
-    customers: List<Customer>, query: String, onQueryChange: (String) -> Unit,
-    onAdd: () -> Unit, onOpen: (Customer) -> Unit
+    customers: List<Customer>, loading: Boolean, query: String, onQueryChange: (String) -> Unit,
+    onAdd: () -> Unit, onOpen: (Customer) -> Unit, onExport: () -> Unit
 ) {
     with(sharedTransitionScope) {
         Box(
@@ -546,23 +729,30 @@ private fun CustomerListScreen(
             StarfieldBackground(modifier = Modifier.fillMaxSize())
 
             Column(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
+                // ✅ 顶部：标题 + 导出按钮
                 Row(
-                    modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                    modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 12.dp, top = 16.dp, bottom = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .size(8.dp)
-                            .background(NeonRed, CircleShape)
-                            .neonGlow(NeonRed)
-                    )
-                    Spacer(Modifier.width(10.dp))
-                    Column {
-                        Text("资料夹", style = MaterialTheme.typography.headlineMedium, color = TextMain, fontWeight = FontWeight.Black)
-                        Text(
-                            "/// SYSTEM OFFLINE  ///",
-                            fontSize = 10.sp, color = NeonRed, letterSpacing = 1.sp, fontFamily = FontFamily.Monospace
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .background(NeonRed, CircleShape)
+                                .neonGlow(NeonRed)
                         )
+                        Spacer(Modifier.width(10.dp))
+                        Column {
+                            Text("资料夹", style = MaterialTheme.typography.headlineMedium, color = TextMain, fontWeight = FontWeight.Black)
+                            Text(
+                                "/// SYSTEM OFFLINE  ///",
+                                fontSize = 10.sp, color = NeonRed, letterSpacing = 1.sp, fontFamily = FontFamily.Monospace
+                            )
+                        }
+                    }
+                    IconButton(onClick = onExport) {
+                        Icon(Icons.Default.Upload, contentDescription = "导出备份", tint = NeonRed)
                     }
                 }
 
@@ -576,7 +766,7 @@ private fun CustomerListScreen(
                             brush = Brush.linearGradient(listOf(NeonRedDark, OutlineGrey)),
                             shape = RoundedCornerShape(20.dp)
                         ),
-                    placeholder = { Text("搜索目标数据...", color = TextMuted, fontFamily = FontFamily.Monospace) },
+                    placeholder = { Text("搜索姓名/标签/备注...", color = TextMuted, fontFamily = FontFamily.Monospace) },
                     leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = NeonRed) },
                     singleLine = true,
                     shape = RoundedCornerShape(20.dp),
@@ -591,22 +781,30 @@ private fun CustomerListScreen(
                     )
                 )
 
-                if (customers.isEmpty()) {
-                    Box(modifier = Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            Icon(Icons.Default.Person, contentDescription = null, modifier = Modifier.size(64.dp), tint = OutlineGrey)
-                            Spacer(Modifier.height(12.dp))
-                            Text(if (query.isBlank()) "暂无数据，请添加新资料" else "未检索到匹配结果", color = TextMuted, style = MaterialTheme.typography.bodyLarge)
+                when {
+                    loading -> {
+                        Box(modifier = Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                            CircularProgressIndicator(color = NeonRed)
                         }
                     }
-                } else {
-                    LazyVerticalGrid(
-                        columns = GridCells.Fixed(2), modifier = Modifier.fillMaxWidth().weight(1f),
-                        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 110.dp),
-                        horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(14.dp)
-                    ) {
-                        items(customers, key = { it.id }) { item ->
-                            CustomerCard(sharedTransitionScope, animatedVisibilityScope, item, onOpen)
+                    customers.isEmpty() -> {
+                        Box(modifier = Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                            Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                                Icon(Icons.Default.Person, contentDescription = null, modifier = Modifier.size(64.dp), tint = OutlineGrey)
+                                Spacer(Modifier.height(12.dp))
+                                Text(if (query.isBlank()) "暂无数据，请添加新资料" else "未检索到匹配结果", color = TextMuted, style = MaterialTheme.typography.bodyLarge)
+                            }
+                        }
+                    }
+                    else -> {
+                        LazyVerticalGrid(
+                            columns = GridCells.Fixed(2), modifier = Modifier.fillMaxWidth().weight(1f),
+                            contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 110.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(14.dp)
+                        ) {
+                            items(customers, key = { it.id }) { item ->
+                                CustomerCard(sharedTransitionScope, animatedVisibilityScope, item, onOpen)
+                            }
                         }
                     }
                 }
@@ -651,9 +849,7 @@ private fun CustomerCard(
     item: Customer, onOpen: (Customer) -> Unit
 ) {
     var visible by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) {
-        visible = true
-    }
+    LaunchedEffect(Unit) { visible = true }
     val itemAlpha by animateFloatAsState(if (visible) 1f else 0f, tween(600, easing = FastOutSlowInEasing), label = "alpha")
     val itemOffsetY by animateDpAsState(if (visible) 0.dp else 40.dp, tween(600, easing = FastOutSlowInEasing), label = "offsetY")
 
@@ -716,11 +912,12 @@ private fun CustomerCard(
                                 .weight(1f)
                                 .sharedElement(rememberSharedContentState(key = "name_${item.id}"), animatedVisibilityScope)
                         )
+                        // ✅ 去掉暗示加密的 Lock 图标，改用中性入口箭头
                         Icon(
-                            Icons.Default.Lock,
+                            Icons.Default.ChevronRight,
                             contentDescription = null,
                             tint = NeonRedDark,
-                            modifier = Modifier.size(14.dp)
+                            modifier = Modifier.size(16.dp)
                         )
                     }
                 }
@@ -749,7 +946,7 @@ private fun PhotoBox(uri: String, modifier: Modifier = Modifier, shape: Shape = 
 private fun DetailScreen(
     sharedTransitionScope: SharedTransitionScope, animatedVisibilityScope: AnimatedVisibilityScope,
     db: DbHelper, customer: Customer?, allCustomers: List<Customer>, editing: Boolean,
-    onBack: () -> Unit, onEdit: () -> Unit, onCancel: () -> Unit, onSaved: () -> Unit, onOpenRelation: (Long) -> Unit,
+    onBack: () -> Unit, onEdit: () -> Unit, onCancel: () -> Unit, onSaved: (Long) -> Unit, onOpenRelation: (Long) -> Unit,
     onDeleteRequest: (Customer) -> Unit
 ) {
     if (editing) {
@@ -769,11 +966,19 @@ private fun ReadOnlyDetailScreen(
     if (customer == null) return
     val context = LocalContext.current
 
-    val photos = remember(customer.id) { db.photos(customer.id) }
-    val relations = remember(customer.id) { db.relations(customer.id) }
-    val medias = remember(customer.id) { db.medias(customer.id) }
-    // ✅ 读取评估
-    val evaluations = remember(customer.id) { db.evaluations(customer.id) }
+    // ✅ 详情页数据异步加载，避免主线程 IO
+    val photos by produceState(initialValue = emptyList<CustomerPhoto>(), customer.id) {
+        value = withContext(Dispatchers.IO) { db.photos(customer.id) }
+    }
+    val relations by produceState(initialValue = emptyList<CustomerRelation>(), customer.id) {
+        value = withContext(Dispatchers.IO) { db.relations(customer.id) }
+    }
+    val medias by produceState(initialValue = emptyList<CustomerMedia>(), customer.id) {
+        value = withContext(Dispatchers.IO) { db.medias(customer.id) }
+    }
+    val evaluations by produceState(initialValue = emptyList<CustomerEvaluation>(), customer.id) {
+        value = withContext(Dispatchers.IO) { db.evaluations(customer.id) }
+    }
 
     val density = LocalDensity.current
     val swipeThreshold = with(density) { 110.dp.toPx() }
@@ -838,7 +1043,6 @@ private fun ReadOnlyDetailScreen(
                         else customer.tags.forEach { (label, value) -> TagReadOnlyRow(label, value) }
                     }
                 }
-                // ✅ 新增：评估卡片（位于"资料"卡片下方）
                 item {
                     SectionCard("评估") {
                         if (evaluations.isEmpty()) Text("暂无评估", color = TextMuted)
@@ -854,7 +1058,7 @@ private fun ReadOnlyDetailScreen(
                                         )
                                         Text(
                                             text = "${eval.level} / 10",
-                                            color = NeonRed,
+                                            color = levelColor(eval.level),
                                             fontWeight = FontWeight.SemiBold,
                                             fontSize = 14.sp
                                         )
@@ -956,9 +1160,12 @@ private fun ReadOnlyDetailScreen(
 @Composable
 private fun EditCustomerScreen(
     sharedTransitionScope: SharedTransitionScope, animatedVisibilityScope: AnimatedVisibilityScope,
-    db: DbHelper, customer: Customer?, allCustomers: List<Customer>, onCancel: () -> Unit, onSaved: () -> Unit
+    db: DbHelper, customer: Customer?, allCustomers: List<Customer>, onCancel: () -> Unit, onSaved: (Long) -> Unit
 ) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val isNew = customer == null || customer.id == 0L
+
     var name by remember(customer?.id) { mutableStateOf(customer?.name.orEmpty()) }
     var note by remember(customer?.id) { mutableStateOf(customer?.note.orEmpty()) }
     var mainPhoto by remember(customer?.id) { mutableStateOf(customer?.photo.orEmpty()) }
@@ -971,23 +1178,81 @@ private fun EditCustomerScreen(
         }
     }
 
-    val photos = remember(customer?.id) {
-        mutableStateListOf<CustomerPhoto>().apply { customer?.takeIf { it.id != 0L }?.let { addAll(db.photos(it.id)) } }
-    }
+    // 异步加载的子表
+    val photos = remember(customer?.id) { mutableStateListOf<CustomerPhoto>() }
+    val relations = remember(customer?.id) { mutableStateListOf<CustomerRelation>() }
+    val medias = remember(customer?.id) { mutableStateListOf<CustomerMedia>() }
+    val evaluations = remember(customer?.id) { mutableStateListOf<CustomerEvaluation>() }
 
-    val relations = remember(customer?.id) {
-        mutableStateListOf<CustomerRelation>().apply { customer?.takeIf { it.id != 0L }?.let { addAll(db.relations(it.id)) } }
-    }
+    var dataLoaded by remember(customer?.id) { mutableStateOf(false) }
+    var saving by remember { mutableStateOf(false) }
 
-    val medias = remember(customer?.id) {
-        mutableStateListOf<CustomerMedia>().apply { customer?.takeIf { it.id != 0L }?.let { addAll(db.medias(it.id)) } }
-    }
+    // 脏检查基线
+    var baselineTags by remember(customer?.id) { mutableStateOf<List<Pair<String, String>>>(emptyList()) }
+    var baselineEvals by remember(customer?.id) { mutableStateOf<List<Pair<String, Int>>>(emptyList()) }
+    var baselinePhotoUris by remember(customer?.id) { mutableStateOf<List<String>>(emptyList()) }
+    var baselineRelationKeys by remember(customer?.id) { mutableStateOf<List<String>>(emptyList()) }
+    var baselineMediaUris by remember(customer?.id) { mutableStateOf<List<String>>(emptyList()) }
 
-    // ✅ 新增：评估项目状态
-    val evaluations = remember(customer?.id) {
-        mutableStateListOf<CustomerEvaluation>().apply {
-            customer?.takeIf { it.id != 0L }?.let { addAll(db.evaluations(it.id)) }
+    LaunchedEffect(customer?.id) {
+        if (isNew) {
+            baselineTags = tags.map { it.label to it.value }
+            baselineEvals = emptyList()
+            baselinePhotoUris = emptyList()
+            baselineRelationKeys = emptyList()
+            baselineMediaUris = emptyList()
+            dataLoaded = true
+            return@LaunchedEffect
         }
+        val id = customer!!.id
+        val loaded = withContext(Dispatchers.IO) {
+            LoadedEditData(
+                photos = db.photos(id),
+                relations = db.relations(id),
+                medias = db.medias(id),
+                evals = db.evaluations(id)
+            )
+        }
+        photos.clear(); photos.addAll(loaded.photos)
+        relations.clear(); relations.addAll(loaded.relations)
+        medias.clear(); medias.addAll(loaded.medias)
+        evaluations.clear(); evaluations.addAll(loaded.evals)
+
+        baselineTags = tags.map { it.label to it.value }
+        baselineEvals = evaluations.map { it.name to it.level }
+        baselinePhotoUris = photos.map { it.uri }
+        baselineRelationKeys = relations.map { "${it.relatedId}_${it.relation}" }
+        baselineMediaUris = medias.map { it.uri }
+        dataLoaded = true
+    }
+
+    val isDirty = dataLoaded && (
+        name != customer?.name.orEmpty() ||
+        note != customer?.note.orEmpty() ||
+        mainPhoto != customer?.photo.orEmpty() ||
+        tags.map { it.label to it.value } != baselineTags ||
+        evaluations.map { it.name to it.level } != baselineEvals ||
+        photos.map { it.uri } != baselinePhotoUris ||
+        relations.map { "${it.relatedId}_${it.relation}" } != baselineRelationKeys ||
+        medias.map { it.uri } != baselineMediaUris
+    )
+
+    // ✅ 脏检查：返回时提示未保存
+    var showDiscardDialog by remember { mutableStateOf(false) }
+    BackHandler(enabled = true) {
+        if (isDirty) showDiscardDialog = true else onCancel()
+    }
+    if (showDiscardDialog) {
+        AlertDialog(
+            onDismissRequest = { showDiscardDialog = false },
+            containerColor = CardBgDark,
+            title = { Text("放弃修改？", color = NeonRed) },
+            text = { Text("当前有未保存的修改，确定要放弃吗？", color = TextMain) },
+            confirmButton = {
+                TextButton(onClick = { showDiscardDialog = false; onCancel() }) { Text("放弃", color = NeonRed) }
+            },
+            dismissButton = { TextButton(onClick = { showDiscardDialog = false }) { Text("继续编辑", color = TextMuted) } }
+        )
     }
 
     var showAddRelationDialog by remember { mutableStateOf(false) }
@@ -1090,19 +1355,25 @@ private fun EditCustomerScreen(
     }
 
     fun save() {
+        if (saving || !dataLoaded) return
         val trimmedName = name.trim()
         if (trimmedName.isBlank()) { Toast.makeText(context, "请填写姓名", Toast.LENGTH_SHORT).show(); return }
+        saving = true
         val newTags = tags.map { it.label.trim() to it.value.trim() }.filter { it.first.isNotBlank() }.toMutableList()
-        val savedId = db.save(Customer(id = customer?.id ?: 0L, name = trimmedName, photo = mainPhoto, tags = newTags, note = note))
-        if (savedId > 0L) {
-            db.savePhotos(savedId, photos)
-            db.saveRelations(savedId, relations)
-            db.saveMedias(savedId, medias)
-            // ✅ 新增：保存评估
-            db.saveEvaluations(savedId, evaluations)
-            onSaved()
-        } else {
-            Toast.makeText(context, "保存失败，请重试", Toast.LENGTH_SHORT).show()
+        val customerToSave = Customer(id = customer?.id ?: 0L, name = trimmedName, photo = mainPhoto, tags = newTags, note = note)
+        val photosSnapshot = photos.toList()
+        val relationsSnapshot = relations.toList()
+        val mediasSnapshot = medias.toList()
+        val evalsSnapshot = evaluations.toList()
+
+        scope.launch {
+            // ✅ 单事务原子保存
+            val savedId = withContext(Dispatchers.IO) {
+                db.saveBundle(customerToSave, photosSnapshot, relationsSnapshot, mediasSnapshot, evalsSnapshot)
+            }
+            saving = false
+            if (savedId > 0L) onSaved(savedId)
+            else Toast.makeText(context, "保存失败，请重试", Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -1121,7 +1392,14 @@ private fun EditCustomerScreen(
     with(sharedTransitionScope) {
         Scaffold(
             containerColor = SpaceGrey,
-            bottomBar = { EditBottomBar(onCancel = onCancel, onSave = { save() }) }
+            bottomBar = {
+                EditBottomBar(
+                    onCancel = { if (isDirty) showDiscardDialog = true else onCancel() },
+                    onSave = { save() },
+                    saving = saving,
+                    canSave = dataLoaded && !saving
+                )
+            }
         ) { padding ->
             LazyColumn(
                 modifier = Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(DeepBlack, SpaceGrey))),
@@ -1178,7 +1456,6 @@ private fun EditCustomerScreen(
                     ) { Text("＋ 添加更多资料") }
                 }
 
-                // ✅ 新增：评估编辑区（位于资料之后、关系之前）
                 item { SectionTitle("评估") }
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1186,6 +1463,7 @@ private fun EditCustomerScreen(
                             key(eval.id) {
                                 EvaluationEditRow(
                                     eval = eval,
+                                    evals = evaluations,
                                     onChange = { newName, newLevel ->
                                         val i = evaluations.indexOfFirst { it.id == eval.id }
                                         if (i >= 0) evaluations[i] = evaluations[i].copy(name = newName, level = newLevel)
@@ -1276,21 +1554,77 @@ private fun EditCustomerScreen(
     }
 }
 
-// ✅ 新增：评估编辑行
+private data class LoadedEditData(
+    val photos: List<CustomerPhoto>,
+    val relations: List<CustomerRelation>,
+    val medias: List<CustomerMedia>,
+    val evals: List<CustomerEvaluation>
+)
+
+// ✅ 评估编辑行：支持拖拽排序
 @Composable
 private fun EvaluationEditRow(
     eval: CustomerEvaluation,
+    evals: SnapshotStateList<CustomerEvaluation>,
     onChange: (String, Int) -> Unit,
     onDelete: () -> Unit
 ) {
+    var isDragging by remember { mutableStateOf(false) }
+    var dragOffset by remember { mutableStateOf(0f) }
+    var rowHeightPx by remember { mutableStateOf(0f) }
+    val density = LocalDensity.current
+    val spacingPx = with(density) { 8.dp.toPx() }
+
     Surface(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .onSizeChanged { rowHeightPx = it.height.toFloat() }
+            .zIndex(if (isDragging) 1f else 0f)
+            .graphicsLayer {
+                translationY = dragOffset
+                if (isDragging) {
+                    shadowElevation = 8.dp.toPx()
+                    alpha = 0.9f
+                }
+            },
         shape = RoundedCornerShape(14.dp),
         color = CardBgDark,
         border = androidx.compose.foundation.BorderStroke(1.dp, OutlineGrey)
     ) {
         Column(Modifier.padding(12.dp)) {
             Row(verticalAlignment = Alignment.CenterVertically) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .pointerInput(eval.id) {
+                            detectVerticalDragGestures(
+                                onDragStart = { isDragging = true; dragOffset = 0f },
+                                onDragEnd = { isDragging = false; dragOffset = 0f },
+                                onDragCancel = { isDragging = false; dragOffset = 0f }
+                            ) { change, dragAmount ->
+                                change.consume()
+                                dragOffset += dragAmount
+                                val currentIndex = evals.indexOfFirst { it.id == eval.id }
+                                if (currentIndex < 0) return@detectVerticalDragGestures
+                                val step = if (rowHeightPx > 0f) rowHeightPx + spacingPx else 90.dp.toPx()
+                                val threshold = step / 2f
+                                when {
+                                    dragOffset > threshold && currentIndex < evals.lastIndex -> {
+                                        val moved = evals.removeAt(currentIndex)
+                                        evals.add(currentIndex + 1, moved)
+                                        dragOffset -= step
+                                    }
+                                    dragOffset < -threshold && currentIndex > 0 -> {
+                                        val moved = evals.removeAt(currentIndex)
+                                        evals.add(currentIndex - 1, moved)
+                                        dragOffset += step
+                                    }
+                                }
+                            }
+                        },
+                    contentAlignment = Alignment.Center
+                ) { Icon(Icons.Default.Menu, contentDescription = "拖动排序", tint = TextMuted) }
+
                 OutlinedTextField(
                     value = eval.name,
                     onValueChange = { onChange(it, eval.level) },
@@ -1320,7 +1654,7 @@ private fun EvaluationEditRow(
                 Spacer(Modifier.width(10.dp))
                 Text(
                     text = "${eval.level}",
-                    color = NeonRed,
+                    color = levelColor(eval.level),
                     fontWeight = FontWeight.Bold,
                     fontSize = 14.sp,
                     modifier = Modifier.width(24.dp)
@@ -1330,7 +1664,7 @@ private fun EvaluationEditRow(
     }
 }
 
-// ✅ 新增：只读等级条（1~10 级）
+// ✅ 只读等级条（1~10 级，颜色随档位渐变）
 @Composable
 private fun LevelBar(level: Int, modifier: Modifier = Modifier) {
     Row(modifier = modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -1340,13 +1674,13 @@ private fun LevelBar(level: Int, modifier: Modifier = Modifier) {
                     .weight(1f)
                     .height(8.dp)
                     .clip(RoundedCornerShape(4.dp))
-                    .background(if (i <= level) NeonRed else OutlineGrey)
+                    .background(if (i <= level) levelColor(i) else OutlineGrey)
             )
         }
     }
 }
 
-// ✅ 新增：可点击等级选择器（1~10 级）
+// ✅ 可点击等级选择器（1~10 级，高度加大便于点击）
 @Composable
 private fun LevelSelector(level: Int, modifier: Modifier = Modifier, onLevelChange: (Int) -> Unit) {
     Row(modifier = modifier, horizontalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -1354,9 +1688,9 @@ private fun LevelSelector(level: Int, modifier: Modifier = Modifier, onLevelChan
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .height(24.dp)
+                    .height(32.dp)
                     .clip(RoundedCornerShape(4.dp))
-                    .background(if (i <= level) NeonRed else OutlineGrey)
+                    .background(if (i <= level) levelColor(i) else OutlineGrey)
                     .clickable { onLevelChange(i) }
             )
         }
@@ -1427,7 +1761,6 @@ private fun TagEditRow(
     var rowHeightPx by remember { mutableStateOf(0f) }
 
     val density = LocalDensity.current
-    // 与 Column 的 verticalArrangement = Arrangement.spacedBy(8.dp) 保持一致
     val spacingPx = with(density) { 8.dp.toPx() }
 
     Row(
@@ -1450,31 +1783,18 @@ private fun TagEditRow(
         Box(
             modifier = Modifier
                 .size(40.dp)
-                .pointerInput(tag.id) { // 只依赖 id，不随列表顺序重启手势
+                .pointerInput(tag.id) {
                     detectVerticalDragGestures(
-                        onDragStart = {
-                            isDragging = true
-                            dragOffset = 0f
-                        },
-                        onDragEnd = {
-                            isDragging = false
-                            dragOffset = 0f
-                        },
-                        onDragCancel = {
-                            isDragging = false
-                            dragOffset = 0f
-                        }
+                        onDragStart = { isDragging = true; dragOffset = 0f },
+                        onDragEnd = { isDragging = false; dragOffset = 0f },
+                        onDragCancel = { isDragging = false; dragOffset = 0f }
                     ) { change, dragAmount ->
-                        change.consume() // 防止 LazyColumn 同时滚动
+                        change.consume()
                         dragOffset += dragAmount
-
-                        // ✅ 关键：实时按 id 查最新位置，不用闭包里捕获的旧 index
                         val currentIndex = tags.indexOfFirst { it.id == tag.id }
                         if (currentIndex < 0) return@detectVerticalDragGestures
-
                         val step = if (rowHeightPx > 0f) rowHeightPx + spacingPx else 70.dp.toPx()
                         val threshold = step / 2f
-
                         when {
                             dragOffset > threshold && currentIndex < tags.lastIndex -> {
                                 val moved = tags.removeAt(currentIndex)
@@ -1611,7 +1931,12 @@ private fun DetailBottomBar(onBack: () -> Unit, onEdit: () -> Unit) {
 }
 
 @Composable
-private fun EditBottomBar(onCancel: () -> Unit, onSave: () -> Unit) {
+private fun EditBottomBar(
+    onCancel: () -> Unit,
+    onSave: () -> Unit,
+    saving: Boolean,
+    canSave: Boolean
+) {
     Surface(color = CardBgDark, shadowElevation = 12.dp) {
         Row(
             modifier = Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 20.dp, vertical = 12.dp),
@@ -1621,15 +1946,27 @@ private fun EditBottomBar(onCancel: () -> Unit, onSave: () -> Unit) {
                 onClick = onCancel,
                 modifier = Modifier.weight(1f).height(52.dp),
                 shape = RoundedCornerShape(16.dp),
-                colors = ButtonDefaults.outlinedButtonColors(contentColor = TextMain),
+                enabled = !saving,
+                colors = ButtonDefaults.outlinedButtonColors(contentColor = TextMain, disabledContentColor = TextMuted),
                 border = androidx.compose.foundation.BorderStroke(1.dp, OutlineGrey)
             ) { Text("取消") }
             Button(
                 onClick = onSave,
                 modifier = Modifier.weight(1f).height(52.dp),
                 shape = RoundedCornerShape(16.dp),
-                colors = ButtonDefaults.buttonColors(containerColor = NeonRed, contentColor = Color.White)
-            ) { Text("保存") }
+                enabled = canSave,
+                colors = ButtonDefaults.buttonColors(containerColor = NeonRed, contentColor = Color.White, disabledContainerColor = NeonRedDark, disabledContentColor = TextMuted)
+            ) {
+                if (saving) {
+                    CircularProgressIndicator(
+                        modifier = Modifier.size(20.dp),
+                        color = Color.White,
+                        strokeWidth = 2.dp
+                    )
+                } else {
+                    Text("保存")
+                }
+            }
         }
     }
 }
