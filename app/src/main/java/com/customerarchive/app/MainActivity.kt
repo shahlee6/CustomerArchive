@@ -34,7 +34,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.runtime.snapshots.SnapshotStateList // ✅ 补上这个缺失的导入
+import androidx.compose.runtime.snapshots.SnapshotStateList
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -81,7 +81,12 @@ data class CustomerRelation(
     val relation: String
 )
 
-private data class TagEdit(val label: String, val value: String)
+// ✅ 增加一个稳定唯一的 id
+private data class TagEdit(
+    val id: Long = System.nanoTime(),
+    val label: String, 
+    val value: String
+)
 
 class DbHelper(context: Context) : SQLiteOpenHelper(context, "customers.db", null, 3) {
     override fun onCreate(db: SQLiteDatabase) {
@@ -805,11 +810,11 @@ private fun EditCustomerScreen(
         mutableStateListOf<TagEdit>().apply {
             val existing = customer?.tags.orEmpty()
             if (existing.isNotEmpty()) {
-                existing.forEach { add(TagEdit(it.first, it.second)) }
+                existing.forEach { add(TagEdit(label = it.first, value = it.second)) }
             } else {
-                add(TagEdit("性别", ""))
-                add(TagEdit("籍贯", ""))
-                add(TagEdit("出生日期", ""))
+                add(TagEdit(label = "性别", value = ""))
+                add(TagEdit(label = "籍贯", value = ""))
+                add(TagEdit(label = "出生日期", value = ""))
             }
         }
     }
@@ -984,13 +989,14 @@ private fun EditCustomerScreen(
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         tags.forEachIndexed { index, tag ->
-                            key(tag.hashCode()) {
+                            // ✅ 使用稳定 id 作为 key，输入时状态不会重置
+                            key(tag.id) {
                                 TagEditRow(
                                     tag = tag,
                                     index = index,
                                     tags = tags,
                                     onUpdate = { newLabel, newValue ->
-                                        tags[index] = tag.copy(label = newLabel, value = newValue)
+                                        tags[index] = tags[index].copy(label = newLabel, value = newValue)
                                     },
                                     onDelete = {
                                         tags.removeAt(index)
@@ -1003,7 +1009,7 @@ private fun EditCustomerScreen(
 
                 item {
                     OutlinedButton(
-                        onClick = { tags.add(TagEdit("新资料", "")) },
+                        onClick = { tags.add(TagEdit(label = "新资料", value = "")) },
                         modifier = Modifier.fillMaxWidth().height(48.dp),
                         shape = RoundedCornerShape(16.dp)
                     ) { Text("＋ 添加更多资料") }
@@ -1013,7 +1019,7 @@ private fun EditCustomerScreen(
                     SectionTitle("亲属关系")
                 }
 
-                itemsIndexed(relations) { index, rel ->
+                itemsIndexed(relations, key = { _, rel -> "${rel.relatedId}_${rel.relation}" }) { index, rel ->
                     Surface(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(12.dp),
@@ -1064,10 +1070,10 @@ private fun EditCustomerScreen(
                     SectionTitle("图片资料")
                 }
 
-                itemsIndexed(photos) { index, photo ->
+                itemsIndexed(photos, key = { _, photo -> photo.uri }) { index, photo ->
                     PhotoEditCard(
                         photo = photo,
-                        onChange = { photos[index] = photo.copy(caption = it) },
+                        onChange = { photos[index] = photos[index].copy(caption = it) },
                         onDelete = { photos.removeAt(index) }
                     )
                 }
