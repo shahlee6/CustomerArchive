@@ -15,14 +15,13 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.*
 import androidx.compose.animation.core.FastOutSlowInEasing
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -32,10 +31,7 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.Add
-import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Person
-import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
@@ -56,13 +52,17 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsControllerCompat
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
-import kotlinx.coroutines.delay
 import org.json.JSONArray
 import org.json.JSONObject
+import java.text.SimpleDateFormat
+import java.util.Calendar
+import java.util.Date
+import java.util.Locale
 
 data class Customer(
     val id: Long = 0,
@@ -205,7 +205,6 @@ class DbHelper(context: Context) : SQLiteOpenHelper(context, "customers.db", nul
 
     fun delete(id: Long) {
         writableDatabase.delete("customer_photos", "customer_id=?", arrayOf(id.toString()))
-        // 删除相关的关系记录
         writableDatabase.delete("customer_relations", "customer_id=? OR related_id=?", arrayOf(id.toString(), id.toString()))
         writableDatabase.delete("customers", "id=?", arrayOf(id.toString()))
     }
@@ -255,6 +254,28 @@ private fun CustomerArchiveTheme(content: @Composable () -> Unit) {
     MaterialTheme(colorScheme = AppColors, typography = AppTypography, shapes = AppShapes, content = content)
 }
 
+// 计算年龄的工具函数
+private fun calculateAge(birthDateStr: String): String? {
+    if (birthDateStr.isBlank()) return null
+    val formats = listOf("yyyy-MM-dd", "yyyy/MM/dd", "yyyy年MM月dd日", "yyyyMMdd")
+    for (format in formats) {
+        try {
+            val sdf = SimpleDateFormat(format, Locale.getDefault())
+            sdf.isLenient = false
+            val date: Date = sdf.parse(birthDateStr) ?: continue
+            val dob = Calendar.getInstance().apply { time = date }
+            val today = Calendar.getInstance()
+            
+            var age = today.get(Calendar.YEAR) - dob.get(Calendar.YEAR)
+            if (today.get(Calendar.DAY_OF_YEAR) < dob.get(Calendar.DAY_OF_YEAR)) {
+                age--
+            }
+            if (age >= 0) return "$age 岁"
+        } catch (_: Exception) {}
+    }
+    return null
+}
+
 class MainActivity : ComponentActivity() {
     private lateinit var db: DbHelper
 
@@ -283,7 +304,6 @@ private fun CustomerArchiveApp(db: DbHelper) {
     var customers by remember { mutableStateOf(db.all()) }
     var query by remember { mutableStateOf("") }
     
-    // 使用列表来管理页面栈，支持深度跳转和逐级返回
     val screenStack = remember { mutableStateListOf<Screen>(Screen.List) }
     val currentScreen = screenStack.lastOrNull() ?: Screen.List
 
@@ -299,7 +319,7 @@ private fun CustomerArchiveApp(db: DbHelper) {
     pendingDelete?.let { item ->
         AlertDialog(
             onDismissRequest = { pendingDelete = null },
-            title = { Text("删除资料") },
+            title = { Text("删除客户") },
             text = { Text("确定删除“${item.name}”及其关联的图片资料吗？此操作无法撤销。") },
             confirmButton = {
                 TextButton(onClick = {
@@ -323,7 +343,6 @@ private fun CustomerArchiveApp(db: DbHelper) {
                 modifier = Modifier.fillMaxSize(),
                 transitionSpec = {
                     val targetDetail = targetState as? Screen.Detail
-                    // 如果是新增页面，使用右下角缩放展开
                     if (targetDetail != null && targetDetail.customerId == null) {
                         (fadeIn(tween(300)) + scaleIn(
                             initialScale = 0.2f,
@@ -407,7 +426,7 @@ private fun CustomerListScreen(
                     .statusBarsPadding()
             ) {
                 Text(
-                    text = "资料夹",
+                    text = "客户档案",
                     style = MaterialTheme.typography.headlineMedium,
                     color = Ink,
                     modifier = Modifier.padding(start = 20.dp, end = 20.dp, top = 16.dp, bottom = 10.dp)
@@ -419,7 +438,7 @@ private fun CustomerListScreen(
                     modifier = Modifier
                         .fillMaxWidth()
                         .padding(horizontal = 20.dp),
-                    placeholder = { Text("搜索资料") },
+                    placeholder = { Text("搜索客户") },
                     leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                     singleLine = true,
                     shape = RoundedCornerShape(20.dp)
@@ -436,7 +455,7 @@ private fun CustomerListScreen(
                             Icon(Icons.Default.Person, contentDescription = null, modifier = Modifier.size(64.dp), tint = Color(0xFFB4AAA0))
                             Spacer(Modifier.height(12.dp))
                             Text(
-                                text = if (query.isBlank()) "还没有资料，点右下角添加" else "没有匹配的资料",
+                                text = if (query.isBlank()) "还没有客户，点右下角添加" else "没有匹配的客户",
                                 color = Muted,
                                 style = MaterialTheme.typography.bodyLarge
                             )
@@ -568,36 +587,6 @@ private fun PhotoBox(
     }
 }
 
-@Composable
-private fun AnimatedDetailItem(
-    delayMillis: Int,
-    content: @Composable () -> Unit
-) {
-    var visible by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) {
-        delay(delayMillis.toLong())
-        visible = true
-    }
-    val alpha by animateFloatAsState(
-        targetValue = if (visible) 1f else 0f,
-        animationSpec = tween(450, easing = FastOutSlowInEasing),
-        label = "alpha"
-    )
-    val translationY by animateDpAsState(
-        targetValue = if (visible) 0.dp else 60.dp,
-        animationSpec = tween(450, easing = FastOutSlowInEasing),
-        label = "translationY"
-    )
-    Box(
-        modifier = Modifier.graphicsLayer {
-            this.alpha = alpha
-            this.translationY = translationY.toPx()
-        }
-    ) {
-        content()
-    }
-}
-
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 private fun DetailScreen(
@@ -654,6 +643,10 @@ private fun ReadOnlyDetailScreen(
     val density = LocalDensity.current
     val swipeThreshold = with(density) { 110.dp.toPx() }
 
+    // 计算年龄
+    val birthDate = customer.tags.find { it.first == "出生日期" }?.second.orEmpty()
+    val ageText = calculateAge(birthDate)
+
     with(sharedTransitionScope) {
         Scaffold(
             containerColor = WarmBg,
@@ -699,42 +692,56 @@ private fun ReadOnlyDetailScreen(
                 }
 
                 item {
-                    Text(
-                        text = customer.name,
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = Ink,
-                        modifier = Modifier.sharedElement(
-                            state = rememberSharedContentState(key = "name_${customer.id}"),
-                            animatedVisibilityScope = animatedVisibilityScope
+                    Row(
+                        verticalAlignment = Alignment.Bottom,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = customer.name,
+                            style = MaterialTheme.typography.headlineMedium,
+                            color = Ink,
+                            modifier = Modifier.sharedElement(
+                                state = rememberSharedContentState(key = "name_${customer.id}"),
+                                animatedVisibilityScope = animatedVisibilityScope
+                            )
                         )
-                    )
+                        if (ageText != null) {
+                            Spacer(Modifier.width(8.dp))
+                            Text(
+                                text = ageText,
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = Muted,
+                                modifier = Modifier.padding(bottom = 4.dp)
+                            )
+                        }
+                    }
                 }
 
                 item {
-                    AnimatedDetailItem(delayMillis = 100) {
-                        val tags = if (customer.tags.isEmpty()) listOf("资料" to "", "资料" to "", "资料" to "") else customer.tags
-                        SectionCard("资料") {
+                    val tags = customer.tags
+                    SectionCard("资料标签") {
+                        if (tags.isEmpty()) {
+                            Text("暂无资料标签", color = Muted)
+                        } else {
                             tags.forEach { (label, value) -> TagReadOnlyRow(label, value) }
                         }
                     }
                 }
 
                 item {
-                    AnimatedDetailItem(delayMillis = 200) {
-                        SectionCard("关系人") {
-                            if (relations.isEmpty()) {
-                                Text("暂无关系人", color = Muted)
-                            } else {
-                                FlowRow(
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                                ) {
-                                    relations.forEach { rel ->
-                                        AssistChip(
-                                            onClick = { onOpenRelation(rel.relatedId) },
-                                            label = { Text("${rel.relatedName} · ${rel.relation}") }
-                                        )
-                                    }
+                    SectionCard("亲属关系") {
+                        if (relations.isEmpty()) {
+                            Text("暂无亲属关系", color = Muted)
+                        } else {
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                relations.forEach { rel ->
+                                    AssistChip(
+                                        onClick = { onOpenRelation(rel.relatedId) },
+                                        label = { Text("${rel.relatedName} · ${rel.relation}") }
+                                    )
                                 }
                             }
                         }
@@ -742,35 +749,31 @@ private fun ReadOnlyDetailScreen(
                 }
 
                 item {
-                    AnimatedDetailItem(delayMillis = 300) {
-                        SectionCard("事迹") {
-                            Text(text = customer.note.ifBlank { "暂无内容" }, style = MaterialTheme.typography.bodyLarge, color = Ink)
-                        }
+                    SectionCard("人物详情") {
+                        Text(text = customer.note.ifBlank { "暂无内容" }, style = MaterialTheme.typography.bodyLarge, color = Ink)
                     }
                 }
 
                 item {
-                    AnimatedDetailItem(delayMillis = 400) {
-                        SectionCard("图片") {
-                            if (photos.isEmpty()) {
-                                Text("暂无图片", color = Muted)
-                            } else {
-                                photos.forEach { photo ->
-                                    Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
-                                        PhotoBox(
-                                            uri = photo.uri,
-                                            modifier = Modifier.fillMaxWidth().heightIn(min = 140.dp, max = 360.dp),
-                                            shape = RoundedCornerShape(18.dp),
-                                            contentScale = ContentScale.Fit
+                    SectionCard("图片资料") {
+                        if (photos.isEmpty()) {
+                            Text("暂无图片", color = Muted)
+                        } else {
+                            photos.forEach { photo ->
+                                Column(Modifier.fillMaxWidth().padding(vertical = 6.dp)) {
+                                    PhotoBox(
+                                        uri = photo.uri,
+                                        modifier = Modifier.fillMaxWidth().heightIn(min = 140.dp, max = 360.dp),
+                                        shape = RoundedCornerShape(18.dp),
+                                        contentScale = ContentScale.Fit
+                                    )
+                                    if (photo.caption.isNotBlank()) {
+                                        Text(
+                                            text = photo.caption,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = Ink,
+                                            modifier = Modifier.padding(top = 8.dp)
                                         )
-                                        if (photo.caption.isNotBlank()) {
-                                            Text(
-                                                text = photo.caption,
-                                                style = MaterialTheme.typography.bodyMedium,
-                                                color = Ink,
-                                                modifier = Modifier.padding(top = 8.dp)
-                                            )
-                                        }
                                     }
                                 }
                             }
@@ -799,11 +802,17 @@ private fun EditCustomerScreen(
     var note by remember(customer?.id) { mutableStateOf(customer?.note.orEmpty()) }
     var mainPhoto by remember(customer?.id) { mutableStateOf(customer?.photo.orEmpty()) }
 
+    // 初始化默认标签
     val tags = remember(customer?.id) {
         mutableStateListOf<TagEdit>().apply {
             val existing = customer?.tags.orEmpty()
-            if (existing.isNotEmpty()) existing.forEach { add(TagEdit(it.first, it.second)) }
-            else { add(TagEdit("资料", "")); add(TagEdit("资料", "")); add(TagEdit("资料", "")) }
+            if (existing.isNotEmpty()) {
+                existing.forEach { add(TagEdit(it.first, it.second)) }
+            } else {
+                add(TagEdit("性别", ""))
+                add(TagEdit("籍贯", ""))
+                add(TagEdit("出生日期", ""))
+            }
         }
     }
 
@@ -829,11 +838,11 @@ private fun EditCustomerScreen(
 
         AlertDialog(
             onDismissRequest = { showAddRelationDialog = false },
-            title = { Text("添加关系人") },
+            title = { Text("添加亲属关系") },
             text = {
                 Column {
                     if (availableCustomers.isEmpty()) {
-                        Text("没有其他人可供关联", color = Muted)
+                        Text("没有其他客户可供关联", color = Muted)
                     } else {
                         Box {
                             OutlinedButton(
@@ -841,7 +850,7 @@ private fun EditCustomerScreen(
                                 modifier = Modifier.fillMaxWidth(),
                                 shape = RoundedCornerShape(12.dp)
                             ) {
-                                Text(selectedCustomer?.name ?: "选择关联资料")
+                                Text(selectedCustomer?.name ?: "选择关联客户")
                             }
                             DropdownMenu(
                                 expanded = expanded,
@@ -862,7 +871,7 @@ private fun EditCustomerScreen(
                         OutlinedTextField(
                             value = relationLabel,
                             onValueChange = { relationLabel = it },
-                            label = { Text("关系（如：朋友）") },
+                            label = { Text("关系（如：朋友、父子）") },
                             singleLine = true,
                             shape = RoundedCornerShape(12.dp),
                             modifier = Modifier.fillMaxWidth()
@@ -954,154 +963,222 @@ private fun EditCustomerScreen(
                             shape = RoundedCornerShape(26.dp)
                         )
                         TextButton(onClick = { mainPicker.launch(arrayOf("image/*")) }) {
-                            Text(if (mainPhoto.isBlank()) "选择图片" else "更换图片")
+                            Text(if (mainPhoto.isBlank()) "选择主图" else "更换主图")
                         }
                     }
                 }
 
                 item {
-                    AnimatedDetailItem(delayMillis = 100) {
-                        OutlinedTextField(
-                            value = name,
-                            onValueChange = { name = it },
-                            modifier = Modifier.fillMaxWidth(),
-                            label = { Text("姓名") },
-                            singleLine = true,
-                            shape = RoundedCornerShape(16.dp)
-                        )
-                    }
+                    OutlinedTextField(
+                        value = name,
+                        onValueChange = { name = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        label = { Text("姓名") },
+                        singleLine = true,
+                        shape = RoundedCornerShape(16.dp)
+                    )
                 }
 
                 item {
-                    AnimatedDetailItem(delayMillis = 150) {
-                        SectionTitle("资料")
-                    }
+                    SectionTitle("资料标签")
                 }
 
-                itemsIndexed(tags) { index, tag ->
-                    AnimatedDetailItem(delayMillis = 200 + index * 50) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            OutlinedTextField(
-                                value = tag.label,
-                                onValueChange = { tags[index] = tag.copy(label = it) },
-                                modifier = Modifier.width(104.dp),
-                                label = { Text("标签") },
-                                singleLine = true,
-                                shape = RoundedCornerShape(14.dp)
-                            )
-                            OutlinedTextField(
-                                value = tag.value,
-                                onValueChange = { tags[index] = tag.copy(value = it) },
-                                modifier = Modifier.weight(1f),
-                                label = { Text("内容") },
-                                singleLine = true,
-                                shape = RoundedCornerShape(14.dp)
-                            )
-                        }
-                    }
-                }
-
+                // 标签列表（由于标签数量不多，直接在一个 Column 里渲染即可避免 LazyColumn 中拖拽的复杂性）
                 item {
-                    AnimatedDetailItem(delayMillis = 350) {
-                        OutlinedButton(
-                            onClick = { tags.add(TagEdit("资料", "")) },
-                            modifier = Modifier.fillMaxWidth().height(48.dp),
-                            shape = RoundedCornerShape(16.dp)
-                        ) { Text("＋ 添加更多资料") }
-                    }
-                }
-
-                item {
-                    AnimatedDetailItem(delayMillis = 400) {
-                        SectionTitle("关系")
-                    }
-                }
-
-                itemsIndexed(relations) { index, rel ->
-                    AnimatedDetailItem(delayMillis = 450 + index * 50) {
-                        Surface(
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(12.dp),
-                            color = CardBg,
-                            shadowElevation = 1.dp
-                        ) {
-                            Row(
-                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = "${rel.relatedName}  ·  ${rel.relation}",
-                                    style = MaterialTheme.typography.bodyLarge,
-                                    color = Ink,
-                                    modifier = Modifier.weight(1f)
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        tags.forEachIndexed { index, tag ->
+                            key(tag.hashCode()) {
+                                TagEditRow(
+                                    tag = tag,
+                                    index = index,
+                                    tags = tags,
+                                    onUpdate = { newLabel, newValue ->
+                                        tags[index] = tag.copy(label = newLabel, value = newValue)
+                                    },
+                                    onDelete = {
+                                        tags.removeAt(index)
+                                    }
                                 )
-                                IconButton(onClick = { relations.removeAt(index) }) {
-                                    Icon(Icons.Default.Delete, contentDescription = "删除", tint = Muted)
-                                }
                             }
                         }
                     }
                 }
 
                 item {
-                    AnimatedDetailItem(delayMillis = 500) {
-                        OutlinedButton(
-                            onClick = { showAddRelationDialog = true },
-                            modifier = Modifier.fillMaxWidth().height(48.dp),
-                            shape = RoundedCornerShape(16.dp)
-                        ) { Text("＋ 添加关系人") }
+                    OutlinedButton(
+                        onClick = { tags.add(TagEdit("新资料", "")) },
+                        modifier = Modifier.fillMaxWidth().height(48.dp),
+                        shape = RoundedCornerShape(16.dp)
+                    ) { Text("＋ 添加更多资料") }
+                }
+
+                item {
+                    SectionTitle("亲属关系")
+                }
+
+                itemsIndexed(relations) { index, rel ->
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(12.dp),
+                        color = CardBg,
+                        shadowElevation = 1.dp
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "${rel.relatedName}  ·  ${rel.relation}",
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = Ink,
+                                modifier = Modifier.weight(1f)
+                            )
+                            IconButton(onClick = { relations.removeAt(index) }) {
+                                Icon(Icons.Default.Delete, contentDescription = "删除", tint = Muted)
+                            }
+                        }
                     }
                 }
 
                 item {
-                    AnimatedDetailItem(delayMillis = 550) {
-                        SectionTitle("事迹")
-                    }
+                    OutlinedButton(
+                        onClick = { showAddRelationDialog = true },
+                        modifier = Modifier.fillMaxWidth().height(48.dp),
+                        shape = RoundedCornerShape(16.dp)
+                    ) { Text("＋ 添加亲属关系") }
                 }
 
                 item {
-                    AnimatedDetailItem(delayMillis = 600) {
-                        OutlinedTextField(
-                            value = note,
-                            onValueChange = { note = it },
-                            modifier = Modifier.fillMaxWidth(),
-                            placeholder = { Text("填写事迹") },
-                            minLines = 5,
-                            shape = RoundedCornerShape(16.dp)
-                        )
-                    }
+                    SectionTitle("人物详情")
                 }
 
                 item {
-                    AnimatedDetailItem(delayMillis = 650) {
-                        SectionTitle("图片")
-                    }
+                    OutlinedTextField(
+                        value = note,
+                        onValueChange = { note = it },
+                        modifier = Modifier.fillMaxWidth(),
+                        placeholder = { Text("填写人物详情") },
+                        minLines = 5,
+                        shape = RoundedCornerShape(16.dp)
+                    )
+                }
+
+                item {
+                    SectionTitle("图片资料")
                 }
 
                 itemsIndexed(photos) { index, photo ->
-                    AnimatedDetailItem(delayMillis = 700 + index * 50) {
-                        PhotoEditCard(
-                            photo = photo,
-                            onChange = { photos[index] = photo.copy(caption = it) },
-                            onDelete = { photos.removeAt(index) }
-                        )
-                    }
+                    PhotoEditCard(
+                        photo = photo,
+                        onChange = { photos[index] = photo.copy(caption = it) },
+                        onDelete = { photos.removeAt(index) }
+                    )
                 }
 
                 item {
-                    AnimatedDetailItem(delayMillis = 800) {
-                        OutlinedButton(
-                            onClick = { multiPicker.launch(arrayOf("image/*")) },
-                            modifier = Modifier.fillMaxWidth().height(48.dp),
-                            shape = RoundedCornerShape(16.dp)
-                        ) { Text("＋ 添加图片（可多选）") }
-                    }
+                    OutlinedButton(
+                        onClick = { multiPicker.launch(arrayOf("image/*")) },
+                        modifier = Modifier.fillMaxWidth().height(48.dp),
+                        shape = RoundedCornerShape(16.dp)
+                    ) { Text("＋ 添加图片（可多选）") }
                 }
             }
+        }
+    }
+}
+
+// 自定义标签行组件，包含拖拽逻辑和删除按钮
+@Composable
+private fun TagEditRow(
+    tag: TagEdit,
+    index: Int,
+    tags: SnapshotStateList<TagEdit>,
+    onUpdate: (String, String) -> Unit,
+    onDelete: () -> Unit
+) {
+    var isDragging by remember { mutableStateOf(false) }
+    var dragOffset by remember { mutableStateOf(0f) }
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .zIndex(if (isDragging) 1f else 0f)
+            .graphicsLayer {
+                translationY = dragOffset
+                if (isDragging) {
+                    shadowElevation = 8.dp.toPx()
+                    alpha = 0.9f
+                }
+            }
+            .background(CardBg, RoundedCornerShape(12.dp))
+            .padding(4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        // 拖拽手柄
+        Box(
+            modifier = Modifier
+                .size(40.dp)
+                .pointerInput(tags) {
+                    detectVerticalDragGestures(
+                        onDragStart = {
+                            isDragging = true
+                            dragOffset = 0f
+                        },
+                        onDragEnd = {
+                            isDragging = false
+                            dragOffset = 0f
+                        },
+                        onDragCancel = {
+                            isDragging = false
+                            dragOffset = 0f
+                        }
+                    ) { _, dragAmount ->
+                        dragOffset += dragAmount
+                        // 每拖动约 60dp 的像素距离，触发一次位置交换
+                        val threshold = 50.dp.toPx()
+                        if (dragOffset > threshold && index < tags.size - 1) {
+                            // 向下交换
+                            val temp = tags[index]
+                            tags[index] = tags[index + 1]
+                            tags[index + 1] = temp
+                            dragOffset -= threshold
+                        } else if (dragOffset < -threshold && index > 0) {
+                            // 向上交换
+                            val temp = tags[index]
+                            tags[index] = tags[index - 1]
+                            tags[index - 1] = temp
+                            dragOffset += threshold
+                        }
+                    }
+                },
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(Icons.Default.Menu, contentDescription = "拖动排序", tint = Muted)
+        }
+
+        OutlinedTextField(
+            value = tag.label,
+            onValueChange = { onUpdate(it, tag.value) },
+            modifier = Modifier.width(90.dp),
+            label = { Text("标签", style = TextStyle(fontSize = 12.sp)) },
+            singleLine = true,
+            shape = RoundedCornerShape(10.dp),
+            colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Outline, unfocusedBorderColor = Outline)
+        )
+        OutlinedTextField(
+            value = tag.value,
+            onValueChange = { onUpdate(tag.label, it) },
+            modifier = Modifier.weight(1f),
+            label = { Text("内容", style = TextStyle(fontSize = 12.sp)) },
+            singleLine = true,
+            shape = RoundedCornerShape(10.dp),
+            colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Outline, unfocusedBorderColor = Outline)
+        )
+        
+        // 删除按钮
+        IconButton(onClick = onDelete) {
+            Icon(Icons.Default.Delete, contentDescription = "删除", tint = Color(0xFFCC7C7C))
         }
     }
 }
