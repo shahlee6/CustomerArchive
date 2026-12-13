@@ -8,11 +8,12 @@ import android.database.sqlite.SQLiteOpenHelper
 import android.net.Uri
 import android.os.Bundle
 import android.widget.Toast
-import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.biometric.BiometricManager
+import androidx.biometric.BiometricPrompt
 import androidx.compose.animation.*
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
@@ -54,16 +55,15 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.zIndex
+import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import androidx.fragment.app.FragmentActivity
 import coil.compose.AsyncImage
 import coil.request.ImageRequest
 import org.json.JSONArray
 import org.json.JSONObject
-import java.text.SimpleDateFormat
 import java.util.Calendar
-import java.util.Date
-import java.util.Locale
 
 data class Customer(
     val id: Long = 0,
@@ -81,7 +81,6 @@ data class CustomerRelation(
     val relation: String
 )
 
-// ✅ 增加一个稳定唯一的 id
 private data class TagEdit(
     val id: Long = System.nanoTime(),
     val label: String, 
@@ -262,26 +261,43 @@ private fun CustomerArchiveTheme(content: @Composable () -> Unit) {
 
 private fun calculateAge(birthDateStr: String): String? {
     if (birthDateStr.isBlank()) return null
-    val formats = listOf("yyyy-MM-dd", "yyyy/MM/dd", "yyyy年MM月dd日", "yyyyMMdd")
-    for (format in formats) {
-        try {
-            val sdf = SimpleDateFormat(format, Locale.getDefault())
-            sdf.isLenient = false
-            val date: Date = sdf.parse(birthDateStr) ?: continue
-            val dob = Calendar.getInstance().apply { time = date }
-            val today = Calendar.getInstance()
-            
-            var age = today.get(Calendar.YEAR) - dob.get(Calendar.YEAR)
-            if (today.get(Calendar.DAY_OF_YEAR) < dob.get(Calendar.DAY_OF_YEAR)) {
-                age--
+    val nums = Regex("\\d+").findAll(birthDateStr).map { it.value }.toList()
+    var year = 0
+    var month = 1
+    var day = 1
+    try {
+        when {
+            nums.size == 1 && nums[0].length == 4 -> year = nums[0].toInt()
+            nums.size == 1 && nums[0].length == 8 -> {
+                year = nums[0].substring(0, 4).toInt()
+                month = nums[0].substring(4, 6).toInt()
+                day = nums[0].substring(6, 8).toInt()
             }
-            if (age >= 0) return "$age 岁"
-        } catch (_: Exception) {}
+            nums.size >= 3 -> {
+                year = nums[0].toInt()
+                month = nums[1].toInt()
+                day = nums[2].toInt()
+            }
+            else -> return null
+        }
+    } catch (_: Exception) { return null }
+
+    if (year > 2100 || year < 1900 || month !in 1..12 || day !in 1..31) return null
+    val today = Calendar.getInstance()
+    val currentYear = today.get(Calendar.YEAR)
+    val currentMonth = today.get(Calendar.MONTH) + 1
+    val currentDay = today.get(Calendar.DAY_OF_MONTH)
+
+    if (year > currentYear) return null
+    var age = currentYear - year
+    if (currentMonth < month || (currentMonth == month && currentDay < day)) {
+        age--
     }
-    return null
+    return if (age >= 0) "$age 岁" else null
 }
 
-class MainActivity : ComponentActivity() {
+// ✅ MainActivity 改为继承 FragmentActivity 以支持 BiometricPrompt
+class MainActivity : FragmentActivity() {
     private lateinit var db: DbHelper
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -302,10 +318,42 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+// 封装指纹验证的工具函数
+fun showBiometricPrompt(
+    activity: FragmentActivity,
+    title: String,
+    subtitle: String,
+    onSuccess: () -> Unit
+) {
+    val executor = ContextCompat.getMainExecutor(activity)
+    val biometricPrompt = BiometricPrompt(activity, executor,
+        object : BiometricPrompt.AuthenticationCallback() {
+            override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                super.onAuthenticationSucceeded(result)
+                onSuccess()
+            }
+            override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
+                super.onAuthenticationError(errorCode, errString)
+                Toast.makeText(activity, "验证取消或失败", Toast.LENGTH_SHORT).show()
+            }
+        })
+
+    val promptInfo = BiometricPrompt.PromptInfo.Builder()
+        .setTitle(title)
+        .setSubtitle(subtitle)
+        .setNegativeButtonText("取消")
+        .setAllowedAuthenticators(BiometricManager.Authenticators.BIOMETRIC_WEAK)
+        .build()
+
+    biometricPrompt.authenticate(promptInfo)
+}
+
 @OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 private fun CustomerArchiveApp(db: DbHelper) {
     val context = LocalContext.current
+    val activity = context as? FragmentActivity
+    
     var customers by remember { mutableStateOf(db.all()) }
     var query by remember { mutableStateOf("") }
     
@@ -319,6 +367,29 @@ private fun CustomerArchiveApp(db: DbHelper) {
 
     BackHandler(enabled = screenStack.size > 1) {
         screenStack.removeAt(screenStack.lastIndex)
+    }
+
+    // ✅ 统一的验证跳转逻辑
+    val requestAuthAndOpen = remember(activity) {
+        { id: Long ->
+            if (activity != null) {
+                val canAuth = BiometricManager.from(context).canAuthenticate(BiometricManager.Authenticators.BIOMETRIC_WEAK)
+                if (canAuth == BiometricManager.BIOMETRIC_SUCCESS) {
+                    showBiometricPrompt(
+                        activity = activity,
+                        title = "访问受限",
+                        subtitle = "请验证身份以查看该客户档案"
+                    ) {
+                        screenStack.add(Screen.Detail(id, false))
+                    }
+                } else {
+                    // 如果手机不支持指纹/面容或未录入，直接放行（防锁死）
+                    screenStack.add(Screen.Detail(id, false))
+                }
+            } else {
+                screenStack.add(Screen.Detail(id, false))
+            }
+        }
     }
 
     pendingDelete?.let { item ->
@@ -370,7 +441,7 @@ private fun CustomerArchiveApp(db: DbHelper) {
                             query = query,
                             onQueryChange = { query = it },
                             onAdd = { screenStack.add(Screen.Detail(null, true)) },
-                            onOpen = { screenStack.add(Screen.Detail(it.id, false)) },
+                            onOpen = { requestAuthAndOpen(it.id) }, // ✅ 点击卡片验证
                             onLongDelete = { pendingDelete = it }
                         )
                     }
@@ -398,7 +469,7 @@ private fun CustomerArchiveApp(db: DbHelper) {
                                 screenStack.add(Screen.List)
                                 toast("已保存")
                             },
-                            onOpenRelation = { id -> screenStack.add(Screen.Detail(id, false)) }
+                            onOpenRelation = { id -> requestAuthAndOpen(id) } // ✅ 点击亲属同样验证
                         )
                     }
                 }
@@ -648,7 +719,9 @@ private fun ReadOnlyDetailScreen(
     val density = LocalDensity.current
     val swipeThreshold = with(density) { 110.dp.toPx() }
 
-    val birthDate = customer.tags.find { it.first == "出生日期" }?.second.orEmpty()
+    val birthDate = customer.tags.find { 
+        it.first.contains("出生") || it.first == "生日" 
+    }?.second.orEmpty()
     val ageText = calculateAge(birthDate)
 
     with(sharedTransitionScope) {
@@ -989,7 +1062,6 @@ private fun EditCustomerScreen(
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         tags.forEachIndexed { index, tag ->
-                            // ✅ 使用稳定 id 作为 key，输入时状态不会重置
                             key(tag.id) {
                                 TagEditRow(
                                     tag = tag,
