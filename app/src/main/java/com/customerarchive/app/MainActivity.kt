@@ -34,6 +34,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.snapshots.SnapshotStateList // ✅ 补上这个缺失的导入
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -254,7 +255,6 @@ private fun CustomerArchiveTheme(content: @Composable () -> Unit) {
     MaterialTheme(colorScheme = AppColors, typography = AppTypography, shapes = AppShapes, content = content)
 }
 
-// 计算年龄的工具函数
 private fun calculateAge(birthDateStr: String): String? {
     if (birthDateStr.isBlank()) return null
     val formats = listOf("yyyy-MM-dd", "yyyy/MM/dd", "yyyy年MM月dd日", "yyyyMMdd")
@@ -643,7 +643,6 @@ private fun ReadOnlyDetailScreen(
     val density = LocalDensity.current
     val swipeThreshold = with(density) { 110.dp.toPx() }
 
-    // 计算年龄
     val birthDate = customer.tags.find { it.first == "出生日期" }?.second.orEmpty()
     val ageText = calculateAge(birthDate)
 
@@ -802,7 +801,6 @@ private fun EditCustomerScreen(
     var note by remember(customer?.id) { mutableStateOf(customer?.note.orEmpty()) }
     var mainPhoto by remember(customer?.id) { mutableStateOf(customer?.photo.orEmpty()) }
 
-    // 初始化默认标签
     val tags = remember(customer?.id) {
         mutableStateListOf<TagEdit>().apply {
             val existing = customer?.tags.orEmpty()
@@ -983,7 +981,6 @@ private fun EditCustomerScreen(
                     SectionTitle("资料标签")
                 }
 
-                // 标签列表（由于标签数量不多，直接在一个 Column 里渲染即可避免 LazyColumn 中拖拽的复杂性）
                 item {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         tags.forEachIndexed { index, tag ->
@@ -1087,7 +1084,6 @@ private fun EditCustomerScreen(
     }
 }
 
-// 自定义标签行组件，包含拖拽逻辑和删除按钮
 @Composable
 private fun TagEditRow(
     tag: TagEdit,
@@ -1115,7 +1111,6 @@ private fun TagEditRow(
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        // 拖拽手柄
         Box(
             modifier = Modifier
                 .size(40.dp)
@@ -1135,16 +1130,13 @@ private fun TagEditRow(
                         }
                     ) { _, dragAmount ->
                         dragOffset += dragAmount
-                        // 每拖动约 60dp 的像素距离，触发一次位置交换
                         val threshold = 50.dp.toPx()
                         if (dragOffset > threshold && index < tags.size - 1) {
-                            // 向下交换
                             val temp = tags[index]
                             tags[index] = tags[index + 1]
                             tags[index + 1] = temp
                             dragOffset -= threshold
                         } else if (dragOffset < -threshold && index > 0) {
-                            // 向上交换
                             val temp = tags[index]
                             tags[index] = tags[index - 1]
                             tags[index - 1] = temp
@@ -1176,7 +1168,6 @@ private fun TagEditRow(
             colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = Outline, unfocusedBorderColor = Outline)
         )
         
-        // 删除按钮
         IconButton(onClick = onDelete) {
             Icon(Icons.Default.Delete, contentDescription = "删除", tint = Color(0xFFCC7C7C))
         }
