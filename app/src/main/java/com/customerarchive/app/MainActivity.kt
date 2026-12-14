@@ -821,6 +821,7 @@ fun Modifier.neonGlow(color: Color, radius: Float = 15f): Modifier {
 // ==================== 列表页 ====================
 
 @OptIn(ExperimentalSharedTransitionApi::class)
+@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 private fun CustomerListScreen(
     sharedTransitionScope: SharedTransitionScope,
@@ -829,128 +830,131 @@ private fun CustomerListScreen(
     onAdd: () -> Unit, onOpen: (Customer) -> Unit,
     onExport: () -> Unit, onImport: () -> Unit
 ) {
-    with(sharedTransitionScope) {
-        Box(modifier = Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(DeepBlack, SpaceGrey)))) {
-            StarfieldBackground(modifier = Modifier.fillMaxSize())
+    var selectedFilter by remember { mutableStateOf("全部") }
+    val visibleCustomers = remember(customers, selectedFilter) {
+        when (selectedFilter) {
+            "有标签" -> customers.filter { it.tags.isNotEmpty() }
+            "无标签" -> customers.filter { it.tags.isEmpty() }
+            else -> customers
+        }
+    }
+    val tagCount = customers.sumOf { it.tags.size }
+    val today = remember {
+        val c = Calendar.getInstance()
+        (c.get(Calendar.MONTH) + 1).toString() + "月" + c.get(Calendar.DAY_OF_MONTH) + "日"
+    }
+    val pageBg = Color(0xFFF6F5F1)
+    val ink = Color(0xFF252722)
+    val muted = Color(0xFF85877F)
+    val accent = Color(0xFF687A61)
+    val line = Color(0xFFE6E5DE)
+    val card = Color(0xFFFFFEFB)
 
-            Column(modifier = Modifier.fillMaxSize().statusBarsPadding()) {
-                Row(
-                    modifier = Modifier.fillMaxWidth().padding(start = 20.dp, end = 8.dp, top = 16.dp, bottom = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Box(modifier = Modifier.size(8.dp).background(NeonRed, CircleShape).neonGlow(NeonRed))
-                        Spacer(Modifier.width(10.dp))
-                        Column {
-                            Text("资料夹", style = MaterialTheme.typography.headlineMedium, color = TextMain, fontWeight = FontWeight.Black)
-                            Text("/// SYSTEM OFFLINE  ///", fontSize = 10.sp, color = NeonRed, letterSpacing = 1.sp, fontFamily = FontFamily.Monospace)
-                        }
+    with(sharedTransitionScope) {
+        Box(Modifier.fillMaxSize().background(pageBg)) {
+            Column(Modifier.fillMaxSize().statusBarsPadding().padding(horizontal = 20.dp)) {
+                Row(Modifier.fillMaxWidth().padding(top = 18.dp, bottom = 18.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
+                        Text("我的资料库", fontSize = 27.sp, fontWeight = FontWeight.Bold, color = ink, letterSpacing = (-0.6).sp)
+                        Spacer(Modifier.height(4.dp))
+                        Text(today + "  ·  用心整理每一份记录", fontSize = 12.sp, color = muted)
                     }
-                    Row {
-                        IconButton(onClick = onImport) {
-                            Icon(Icons.Default.Download, contentDescription = "导入", tint = NeonRed)
-                        }
-                        IconButton(onClick = onExport) {
-                            Icon(Icons.Default.Upload, contentDescription = "导出", tint = NeonRed)
-                        }
+                    IconButton(onClick = onImport) { Icon(Icons.Default.Download, contentDescription = "导入", tint = ink) }
+                    IconButton(onClick = onExport) { Icon(Icons.Default.Upload, contentDescription = "导出", tint = ink) }
+                }
+                Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(22.dp), color = card,
+                    border = androidx.compose.foundation.BorderStroke(1.dp, line), shadowElevation = 1.dp) {
+                    Row(Modifier.fillMaxWidth().padding(vertical = 16.dp, horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                        HomeStat("资料总数", customers.size.toString(), accent, Modifier.weight(1f))
+                        Box(Modifier.width(1.dp).height(38.dp).background(line))
+                        HomeStat("标签数量", tagCount.toString(), ink, Modifier.weight(1f))
+                        Box(Modifier.width(1.dp).height(38.dp).background(line))
+                        HomeStat("当前结果", visibleCustomers.size.toString(), ink, Modifier.weight(1f))
                     }
                 }
-
+                Spacer(Modifier.height(16.dp))
                 OutlinedTextField(
-                    value = query, onValueChange = onQueryChange,
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 20.dp)
-                        .border(1.dp, Brush.linearGradient(listOf(NeonRedDark, OutlineGrey)), RoundedCornerShape(20.dp)),
-                    placeholder = { Text("搜索姓名/标签/备注...", color = TextMuted, fontFamily = FontFamily.Monospace) },
-                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = NeonRed) },
-                    singleLine = true, shape = RoundedCornerShape(20.dp),
+                    value = query, onValueChange = onQueryChange, modifier = Modifier.fillMaxWidth(),
+                    placeholder = { Text("搜索姓名、标签或备注", color = muted, fontSize = 14.sp) },
+                    leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, tint = accent) },
+                    trailingIcon = { if (query.isNotEmpty()) IconButton(onClick = { onQueryChange("") }) {
+                        Icon(Icons.Default.Close, contentDescription = "清除搜索", tint = muted)
+                    } },
+                    singleLine = true, shape = RoundedCornerShape(17.dp),
                     colors = OutlinedTextFieldDefaults.colors(
-                        focusedBorderColor = Color.Transparent, unfocusedBorderColor = Color.Transparent,
-                        focusedTextColor = TextMain, unfocusedTextColor = TextMain,
-                        cursorColor = NeonRed, focusedContainerColor = SpaceGrey, unfocusedContainerColor = SpaceGrey
+                        focusedBorderColor = accent, unfocusedBorderColor = line,
+                        focusedTextColor = ink, unfocusedTextColor = ink, cursorColor = accent,
+                        focusedContainerColor = card, unfocusedContainerColor = card
                     )
                 )
-
+                Spacer(Modifier.height(14.dp))
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    listOf("全部", "有标签", "无标签").forEach { filter ->
+                        FilterChip(
+                            selected = selectedFilter == filter, onClick = { selectedFilter = filter },
+                            label = { Text(filter, fontSize = 13.sp) }, shape = RoundedCornerShape(13.dp),
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = accent, selectedLabelColor = Color.White,
+                                containerColor = card, labelColor = muted
+                            )
+                        )
+                    }
+                    Spacer(Modifier.weight(1f))
+                    Text(visibleCustomers.size.toString() + " 条记录", fontSize = 12.sp, color = muted)
+                }
+                Spacer(Modifier.height(4.dp))
                 when {
-                    // ✅ 骨架屏在 ColumnScope 中调用，weight 合法
                     loading -> SkeletonGrid(Modifier.fillMaxWidth().weight(1f))
-                    customers.isEmpty() -> {
-                        Box(modifier = Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                    visibleCustomers.isEmpty() -> {
+                        Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
                             Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                                Icon(Icons.Default.Person, contentDescription = null, modifier = Modifier.size(64.dp), tint = OutlineGrey)
-                                Spacer(Modifier.height(12.dp))
-                                Text(if (query.isBlank()) "暂无数据，请添加新资料" else "未检索到匹配结果", color = TextMuted, style = MaterialTheme.typography.bodyLarge)
+                                Surface(shape = CircleShape, color = Color(0xFFEAEDE5), modifier = Modifier.size(76.dp)) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(Icons.Default.FolderOpen, contentDescription = null, tint = accent, modifier = Modifier.size(34.dp))
+                                    }
+                                }
+                                Spacer(Modifier.height(14.dp))
+                                Text(if (query.isBlank() && selectedFilter == "全部") "还没有资料" else "没有找到匹配的资料", color = ink, fontWeight = FontWeight.SemiBold)
+                                Spacer(Modifier.height(5.dp))
+                                Text(if (query.isBlank() && selectedFilter == "全部") "添加一份记录，开始整理你的资料库" else "试试调整搜索内容或筛选条件", color = muted, fontSize = 12.sp)
                             }
                         }
                     }
                     else -> {
                         LazyVerticalGrid(
                             columns = GridCells.Fixed(2), modifier = Modifier.fillMaxWidth().weight(1f),
-                            contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 110.dp),
-                            horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(14.dp)
+                            contentPadding = PaddingValues(top = 10.dp, bottom = 112.dp),
+                            horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            items(customers, key = { it.id }) { item ->
+                            items(visibleCustomers, key = { it.id }) { item ->
                                 CustomerCard(sharedTransitionScope, animatedVisibilityScope, item, onOpen)
                             }
                         }
                     }
                 }
             }
-
-            val infiniteTransition = rememberInfiniteTransition(label = "fab")
-            val fabAlpha by infiniteTransition.animateFloat(
-                initialValue = 0.3f, targetValue = 1f,
-                animationSpec = infiniteRepeatable(tween(1200, easing = FastOutSlowInEasing), RepeatMode.Reverse),
-                label = "fabAlpha"
-            )
-            Box(
-                modifier = Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(22.dp).size(68.dp)
-                    .neonGlow(NeonRed.copy(alpha = fabAlpha), radius = 30f).clickable { onAdd() },
-                contentAlignment = Alignment.Center
+            Surface(
+                modifier = Modifier.align(Alignment.BottomEnd).navigationBarsPadding().padding(22.dp).size(62.dp)
+                    .clickable { onAdd() },
+                shape = CircleShape, color = accent, shadowElevation = 10.dp
             ) {
-                Surface(modifier = Modifier.size(60.dp), shape = CircleShape, color = NeonRed, shadowElevation = 8.dp) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(Icons.Default.Add, contentDescription = "新增", modifier = Modifier.size(32.dp), tint = Color.White)
-                    }
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(Icons.Default.Add, contentDescription = "新增资料", tint = Color.White, modifier = Modifier.size(29.dp))
                 }
             }
         }
     }
 }
 
-// ✅ 骨架屏：改为接收 modifier 参数，内部不再使用 weight
 @Composable
-private fun SkeletonGrid(modifier: Modifier = Modifier) {
-    val infiniteTransition = rememberInfiniteTransition(label = "skeleton")
-    val phase by infiniteTransition.animateFloat(
-        initialValue = 0f, targetValue = 1f,
-        animationSpec = infiniteRepeatable(tween(1500, easing = LinearEasing), RepeatMode.Restart),
-        label = "phase"
-    )
-    val shimmerBrush = Brush.linearGradient(
-        colors = listOf(CardBgDark, Color(0xFF2A2A2A), CardBgDark),
-        start = Offset(phase * 800f - 200f, 0f),
-        end = Offset(phase * 800f, 400f)
-    )
-    LazyVerticalGrid(
-        columns = GridCells.Fixed(2),
-        modifier = modifier.fillMaxWidth(),
-        contentPadding = PaddingValues(start = 14.dp, end = 14.dp, top = 14.dp, bottom = 110.dp),
-        horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(14.dp),
-        userScrollEnabled = false
-    ) {
-        items(6) {
-            Box(
-                modifier = Modifier
-                    .height(216.dp)
-                    .background(shimmerBrush, RoundedCornerShape(22.dp))
-                    .border(1.dp, OutlineGrey, RoundedCornerShape(22.dp))
-            )
-        }
+private fun HomeStat(label: String, value: String, valueColor: Color, modifier: Modifier = Modifier) {
+    Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
+        Text(value, fontSize = 23.sp, fontWeight = FontWeight.Bold, color = valueColor)
+        Spacer(Modifier.height(3.dp))
+        Text(label, fontSize = 11.sp, color = Color(0xFF85877F))
     }
 }
 
-@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 private fun CustomerCard(
     sharedTransitionScope: SharedTransitionScope, animatedVisibilityScope: AnimatedVisibilityScope,
@@ -958,55 +962,55 @@ private fun CustomerCard(
 ) {
     var visible by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) { visible = true }
-    val itemAlpha by animateFloatAsState(if (visible) 1f else 0f, tween(600, easing = FastOutSlowInEasing), label = "alpha")
-    val itemOffsetY by animateDpAsState(if (visible) 0.dp else 40.dp, tween(600, easing = FastOutSlowInEasing), label = "offsetY")
+    val itemAlpha by animateFloatAsState(if (visible) 1f else 0f, tween(420, easing = FastOutSlowInEasing), label = "cardAlpha")
+    val itemOffsetY by animateDpAsState(if (visible) 0.dp else 18.dp, tween(420, easing = FastOutSlowInEasing), label = "cardOffset")
+    val card = Color(0xFFFFFEFB)
+    val ink = Color(0xFF252722)
+    val muted = Color(0xFF85877F)
+    val accent = Color(0xFF687A61)
+    val line = Color(0xFFE6E5DE)
 
     with(sharedTransitionScope) {
-        Box(modifier = Modifier.height(216.dp).graphicsLayer { alpha = itemAlpha; translationY = itemOffsetY.toPx() }.clickable { onOpen(item) }) {
-            Box(modifier = Modifier.fillMaxSize().padding(2.dp).border(1.dp, Brush.verticalGradient(listOf(NeonRed, Color.Transparent)), RoundedCornerShape(24.dp)))
-            Surface(
-                modifier = Modifier.fillMaxSize().padding(4.dp),
-                shape = RoundedCornerShape(22.dp), color = CardBgDark,
-                border = androidx.compose.foundation.BorderStroke(1.dp, OutlineGrey)
-            ) {
-                Column(Modifier.padding(8.dp)) {
-                    Box {
-                        PhotoBox(
-                            uri = item.photo,
-                            modifier = Modifier.fillMaxWidth().height(142.dp)
-                                .sharedElement(rememberSharedContentState(key = "photo_${item.id}"), animatedVisibilityScope),
-                            shape = RoundedCornerShape(16.dp)
-                        )
-                        Text("ID:0x${Integer.toHexString(item.id.toInt())}", fontSize = 8.sp, fontFamily = FontFamily.Monospace,
-                            color = TextMuted.copy(alpha = 0.5f), modifier = Modifier.align(Alignment.TopEnd).padding(6.dp))
+        Surface(
+            modifier = Modifier.fillMaxWidth().height(218.dp)
+                .graphicsLayer { alpha = itemAlpha; translationY = itemOffsetY.toPx() }
+                .clickable { onOpen(item) },
+            shape = RoundedCornerShape(20.dp), color = card,
+            border = androidx.compose.foundation.BorderStroke(1.dp, line), shadowElevation = 1.dp
+        ) {
+            Column(Modifier.padding(8.dp)) {
+                Box {
+                    PhotoBox(
+                        uri = item.photo,
+                        modifier = Modifier.fillMaxWidth().height(142.dp)
+                            .sharedElement(rememberSharedContentState(key = "photo_" + item.id), animatedVisibilityScope),
+                        shape = RoundedCornerShape(14.dp)
+                    )
+                    if (item.tags.isNotEmpty()) {
+                        Surface(Modifier.align(Alignment.TopStart).padding(7.dp), shape = RoundedCornerShape(8.dp), color = Color(0xEFFFFFFF)) {
+                            Text(item.tags.size.toString() + " 个标签", color = accent, fontSize = 9.sp, fontWeight = FontWeight.Medium,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 4.dp))
+                        }
                     }
-                    Spacer(Modifier.height(6.dp))
-                    Row(modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                        Box(modifier = Modifier.size(4.dp).background(NeonRed, CircleShape))
-                        Spacer(Modifier.width(6.dp))
+                }
+                Spacer(Modifier.height(8.dp))
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Column(Modifier.weight(1f)) {
                         Text(
-                            text = item.name, style = MaterialTheme.typography.titleMedium, color = TextMain,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f).sharedElement(rememberSharedContentState(key = "name_${item.id}"), animatedVisibilityScope)
+                            item.name.ifBlank { "未命名资料" }, fontSize = 14.sp, fontWeight = FontWeight.SemiBold,
+                            color = ink, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.sharedElement(rememberSharedContentState(key = "name_" + item.id), animatedVisibilityScope)
                         )
-                        Icon(Icons.Default.ChevronRight, contentDescription = null, tint = NeonRedDark, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.height(3.dp))
+                        Text(
+                            item.tags.firstOrNull()?.let { it.first + "：" + it.second } ?: "暂无标签",
+                            fontSize = 10.sp, color = muted, maxLines = 1, overflow = TextOverflow.Ellipsis
+                        )
                     }
+                    Icon(Icons.Default.ChevronRight, contentDescription = null, tint = accent, modifier = Modifier.size(18.dp))
                 }
             }
         }
-    }
-}
-
-@Composable
-private fun PhotoBox(uri: String, modifier: Modifier = Modifier, shape: Shape = RoundedCornerShape(18.dp), contentScale: ContentScale = ContentScale.Crop) {
-    val context = LocalContext.current
-    Box(modifier = modifier.clip(shape).background(PhotoBgDark), contentAlignment = Alignment.Center) {
-        if (uri.isNotBlank()) {
-            AsyncImage(
-                model = ImageRequest.Builder(context).data(Uri.parse(uri)).memoryCacheKey(uri).crossfade(true).build(),
-                contentDescription = null, contentScale = contentScale, modifier = Modifier.fillMaxSize()
-            )
-        } else Icon(Icons.Default.Person, contentDescription = null, tint = OutlineGrey, modifier = Modifier.size(54.dp))
     }
 }
 
