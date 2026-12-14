@@ -821,7 +821,6 @@ fun Modifier.neonGlow(color: Color, radius: Float = 15f): Modifier {
 // ==================== 列表页 ====================
 
 @OptIn(ExperimentalSharedTransitionApi::class)
-@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 private fun CustomerListScreen(
     sharedTransitionScope: SharedTransitionScope,
@@ -947,6 +946,25 @@ private fun CustomerListScreen(
 }
 
 @Composable
+private fun SkeletonGrid(modifier: Modifier = Modifier) {
+    LazyVerticalGrid(
+        columns = GridCells.Fixed(2),
+        modifier = modifier.fillMaxWidth(),
+        contentPadding = PaddingValues(top = 10.dp, bottom = 112.dp),
+        horizontalArrangement = Arrangement.spacedBy(12.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+        userScrollEnabled = false
+    ) {
+        items(6) {
+            Box(
+                Modifier.height(218.dp).background(Color(0xFFEAE9E2), RoundedCornerShape(20.dp))
+                    .border(1.dp, Color(0xFFE1E0D8), RoundedCornerShape(20.dp))
+            )
+        }
+    }
+}
+
+@Composable
 private fun HomeStat(label: String, value: String, valueColor: Color, modifier: Modifier = Modifier) {
     Column(modifier, horizontalAlignment = Alignment.CenterHorizontally) {
         Text(value, fontSize = 23.sp, fontWeight = FontWeight.Bold, color = valueColor)
@@ -955,6 +973,7 @@ private fun HomeStat(label: String, value: String, valueColor: Color, modifier: 
     }
 }
 
+@OptIn(ExperimentalSharedTransitionApi::class)
 @Composable
 private fun CustomerCard(
     sharedTransitionScope: SharedTransitionScope, animatedVisibilityScope: AnimatedVisibilityScope,
@@ -1011,6 +1030,20 @@ private fun CustomerCard(
                 }
             }
         }
+    }
+}
+
+
+@Composable
+private fun PhotoBox(uri: String, modifier: Modifier = Modifier, shape: Shape = RoundedCornerShape(18.dp), contentScale: ContentScale = ContentScale.Crop) {
+    val context = LocalContext.current
+    Box(modifier = modifier.clip(shape).background(PhotoBgDark), contentAlignment = Alignment.Center) {
+        if (uri.isNotBlank()) {
+            AsyncImage(
+                model = ImageRequest.Builder(context).data(Uri.parse(uri)).memoryCacheKey(uri).crossfade(true).build(),
+                contentDescription = null, contentScale = contentScale, modifier = Modifier.fillMaxSize()
+            )
+        } else Icon(Icons.Default.Person, contentDescription = null, tint = OutlineGrey, modifier = Modifier.size(54.dp))
     }
 }
 
