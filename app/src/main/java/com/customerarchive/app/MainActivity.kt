@@ -735,7 +735,7 @@ private fun CustomerArchiveApp(db: DbHelper) {
                         CustomerListScreen(
                             sharedTransitionScope = this@SharedTransitionLayout,
                             animatedVisibilityScope = this@AnimatedContent,
-                            customers = filtered, loading = loading, query = query, onQueryChange = { query = it },
+                            customers = filtered, allCustomers = customers, loading = loading, query = query, onQueryChange = { query = it },
                             onAdd = { screenStack.add(Screen.Detail(null, true)) },
                             onOpen = { requestAuthAndOpen(it.id) },
                             onExport = { exportLauncher.launch("customers_backup.json") },
@@ -825,7 +825,7 @@ fun Modifier.neonGlow(color: Color, radius: Float = 15f): Modifier {
 private fun CustomerListScreen(
     sharedTransitionScope: SharedTransitionScope,
     animatedVisibilityScope: AnimatedVisibilityScope,
-    customers: List<Customer>, loading: Boolean, query: String, onQueryChange: (String) -> Unit,
+    customers: List<Customer>, allCustomers: List<Customer>, loading: Boolean, query: String, onQueryChange: (String) -> Unit,
     onAdd: () -> Unit, onOpen: (Customer) -> Unit,
     onExport: () -> Unit, onImport: () -> Unit
 ) {
@@ -837,7 +837,7 @@ private fun CustomerListScreen(
             else -> customers
         }
     }
-    val tagCount = customers.sumOf { it.tags.size }
+    val tagCount = allCustomers.sumOf { it.tags.size }
     val today = remember {
         val c = Calendar.getInstance()
         (c.get(Calendar.MONTH) + 1).toString() + "月" + c.get(Calendar.DAY_OF_MONTH) + "日"
@@ -864,7 +864,7 @@ private fun CustomerListScreen(
                 Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(22.dp), color = card,
                     border = androidx.compose.foundation.BorderStroke(1.dp, line), shadowElevation = 1.dp) {
                     Row(Modifier.fillMaxWidth().padding(vertical = 16.dp, horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                        HomeStat("资料总数", customers.size.toString(), accent, Modifier.weight(1f))
+                        HomeStat("资料总数", allCustomers.size.toString(), accent, Modifier.weight(1f))
                         Box(Modifier.width(1.dp).height(38.dp).background(line))
                         HomeStat("标签数量", tagCount.toString(), ink, Modifier.weight(1f))
                         Box(Modifier.width(1.dp).height(38.dp).background(line))
